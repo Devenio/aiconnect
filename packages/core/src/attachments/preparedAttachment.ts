@@ -69,6 +69,10 @@ export function readsAttachment(kind: AttachmentKind, reads: ReadableParts): boo
   return kind !== 'image' || reads.image;
 }
 
+// The characters the attachments of one question may take once its scanned pages are drawn, out of the 8 million the
+// wallet takes in one request. Drawn at the size models read, 20 dense pages would pass that limit on their own.
+const QUESTION_LENGTH = 5_000_000;
+
 export interface ModelParts {
   parts: ContentPart[];
   // Images and pages the model will not see.
@@ -78,11 +82,16 @@ export interface ModelParts {
 export async function partsForModel(attachments: PreparedAttachment[], reads: ReadableParts): Promise<ModelParts> {
   const parts: ContentPart[] = [];
   let unread = 0;
+  const drawnPdfs = attachments.filter(({ kind, source }) => kind === 'pdf' && !reads.pdf && source);
+  const wholeLength = attachments
+    .filter((attachment) => !drawnPdfs.includes(attachment) && (attachment.kind !== 'image' || reads.image))
+    .reduce((sum, { part }) => sum + part.url.length, 0);
+  const scansLength = (QUESTION_LENGTH - wholeLength) / drawnPdfs.length;
   for (const attachment of attachments) {
     if (attachment.kind === 'image' && !reads.image) {
       unread += 1;
     } else if (attachment.kind === 'pdf' && !reads.pdf && attachment.source) {
-      const pdf = await readPdf(attachment.source, attachment.name, reads.image);
+      const pdf = await readPdf(attachment.source, attachment.name, reads.image, scansLength);
       parts.push(...pdf.parts);
       unread += pdf.unread;
     } else {
