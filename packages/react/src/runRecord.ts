@@ -4,7 +4,8 @@
 // each piece as soon as it exists:
 //
 // 1. The model's answer that asks for tools joins it as it arrives, before any of them runs, after the visitor's
-//    question when the run asked one (`recordedSession`).
+//    question when the run asked one (`recordedSession`). Each of its calls holds an id no other call of the
+//    conversation and no call the chat shows holds, given before the record, the loop and the turn read it.
 // 2. Each tool's result joins it as the tool returns it, in the words `onToolResult` gives: its text, or the stand in
 //    of a result with images. A call the Auto classifier blocked joins it with its block as the classifier gives it,
 //    since the turn offers to allow that call anyway, which continues the exchange from the block.
@@ -23,6 +24,7 @@
 import type {
   AssistantMessage, ChatGuard, ChatMessage, ProviderSession, ToolCall,
 } from '@tensorpass/aiconnect';
+import { withUniqueCallIds } from '@tensorpass/aiconnect';
 import { blocked } from '@tensorpass/aiconnect/approval';
 import { interruptedResult, withInterruptedResults } from './interruptedCalls.ts';
 
@@ -167,8 +169,11 @@ export class RunRecord {
 
 // The session the loop asks, which gives the record each answer whose tool calls the loop runs: an answer cut by its
 // token limit, one given when no tool was offered and one that came once the request was stopped, by the visitor or
-// by the guard that cut it, run none.
-export function recordedSession(session: ProviderSession, record: RunRecord): ProviderSession {
+// by the guard that cut it, run none. A call that comes with no id, or with one the request's messages or a call the
+// chat shows (`shown`) holds, gets an id of its own first (callIds.ts of the core): the chat finds each call's card
+// and row by its id, and a card a Stop left on a turn keeps its call's id although the conversation no longer holds
+// that call. The loop reads the same messages and leaves the ids as they come.
+export function recordedSession(session: ProviderSession, record: RunRecord, shown: () => string[]): ProviderSession {
   return {
     get providerId() {
       return session.providerId;
@@ -178,11 +183,12 @@ export function recordedSession(session: ProviderSession, record: RunRecord): Pr
     },
     async chat(request) {
       const response = await session.chat(request);
-      const { message, finishReason } = response;
-      if (message.toolCalls?.length && request.tools?.length && finishReason !== 'length' && !request.signal?.aborted) {
+      const message = withUniqueCallIds(response.message, request.messages, shown());
+      if (message.toolCalls?.length && request.tools?.length && response.finishReason !== 'length'
+        && !request.signal?.aborted) {
         record.replied(message);
       }
-      return response;
+      return message === response.message ? response : { ...response, message };
     },
   };
 }

@@ -56,6 +56,19 @@ body:
       description: The rule that would have stopped this answer, and the ordinary questions or answers it must keep letting through.
     validations:
       required: true
+  - type: textarea
+    id: ai-models
+    attributes:
+      label: AI models
+      description: >-
+        Every AI model that helped find the leak or write this report, one per line: the model, a colon, then what it
+        did. Name each in full with its version, such as Claude Opus 5.5, Claude Haiku 5.5, GPT-5.5 or DeepSeek V3.2.
+        A name that stops before the version, such as Claude or Claude Opus, is not enough. The effort level, such as
+        medium or high, may follow the version. An AI agent that drafts this issue lists its own model the same way.
+        Write none when no model helped.
+      placeholder: "Claude Haiku 5.5: wrote this report from my notes"
+    validations:
+      required: true
   - type: checkboxes
     id: checks
     attributes:

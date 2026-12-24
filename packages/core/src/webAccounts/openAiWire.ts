@@ -1,7 +1,8 @@
 // The OpenAI chat completions protocol as a web account speaks it: the chat format written as a request
 // body, and the streamed chunks gathered back into one answer, its tool calls rebuilt from their deltas, matched
 // by their index or, from a provider that numbers none, by their id, and their arguments read by the parser the
-// wire protocols share.
+// wire protocols share. A call the provider gives no id, or an id an earlier call of the conversation used, gets the
+// first of `call_0`, `call_1` and so on that the conversation does not hold (callIds.ts).
 // OpenRouter and TensorPass's plan gateway both answer in it. A tool message holds text only in OpenAI's protocol, so
 // the text of a tool result that holds images stays in its tool message, and its images follow the run of tool
 // messages in one user message, each result's images under a line naming its call.
@@ -10,6 +11,7 @@ import type {
   ChatMessage, ChatRequest, ChatResponse, ContentPart, FinishReason, ResponseFormat, ToolCall, ToolChoice,
   ToolDefinition, ToolMessage, Usage,
 } from '../types.ts';
+import { withUniqueCallIds } from '../callIds.ts';
 import { parseToolArguments } from '../toolArguments.ts';
 import { toolResultText } from '../toolResults.ts';
 
@@ -23,6 +25,9 @@ const FINISH_REASONS: Record<string, FinishReason> = {
   function_call: 'toolCalls',
   content_filter: 'contentFilter',
 };
+
+// The reasons a provider gives for an answer it stopped before its end.
+const CUT_REASONS = new Set(['length', 'content_filter']);
 
 // OpenAI numbers each call with `index`. Gemini's OpenAI compatible stream leaves it out and sends each call whole.
 interface ToolCallDelta {
@@ -217,16 +222,20 @@ export class AnswerAssembly {
   // An answer the token limit cut while it wrote tool calls keeps its text and the reason of the limit, and leaves the
   // calls out, since the arguments of the last one at least are unfinished. OpenAI and Anthropic answer such a cut as
   // a complete response, and the client raises the limit before it asks again: a 502 here made the OpenAI, Anthropic
-  // and Vercel AI SDKs ask the visitor's account 3 times for the same cut. Throws for a tool call whose arguments the
-  // shared parser refuses.
-  response(): ChatResponse {
-    const partials = this.reason === 'length' ? [] : this.partials;
+  // and Vercel AI SDKs ask the visitor's account 3 times for the same cut. An answer the provider's filter stopped
+  // leaves its calls out as well: Anthropic's refusal can come after a whole call has streamed, OpenRouter gives it as
+  // `content_filter`, and a call cut before its arguments would read as a call with none. Throws for a tool call whose
+  // arguments the shared parser refuses. `earlier` holds the messages the request carried, whose call ids the answer's
+  // calls avoid.
+  response(earlier: readonly ChatMessage[] = []): ChatResponse {
+    const partials = CUT_REASONS.has(this.reason ?? '') ? [] : this.partials;
     const toolCalls: ToolCall[] = partials.map((partial, index) => ({
       id: partial.id || `call_${index}`, name: partial.name, arguments: parseToolArguments(partial.arguments),
     }));
     const finishReason = toolCalls.length ? 'toolCalls' : FINISH_REASONS[this.reason ?? ''] ?? 'stop';
     return {
-      message: { role: 'assistant', content: this.content, ...(toolCalls.length ? { toolCalls } : {}) },
+      message: withUniqueCallIds(
+        { role: 'assistant', content: this.content, ...(toolCalls.length ? { toolCalls } : {}) }, earlier),
       finishReason,
       model: this.model,
       usage: usageOf(this.usage),

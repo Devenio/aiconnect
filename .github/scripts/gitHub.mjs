@@ -1,6 +1,6 @@
 // The GitHub calls the repository's workflow scripts share: the REST and GraphQL client, whether a person holds the
-// repository, and whether an issue or a pull request already carries a comment with a marker. Every call goes through
-// the token the workflow gives.
+// repository, and whether an issue or a pull request already carries a comment a workflow posted with a marker. Every
+// call goes through the token the workflow gives.
 
 // GitHub's author_association values of the people who hold the repository: its owner, a member of the organization
 // that owns it, and a collaborator invited to it.
@@ -72,10 +72,17 @@ export async function isMaintainer(client, { login, association }) {
   return ['admin', 'maintain', 'write'].includes(permission);
 }
 
-// The first comment of an issue or a pull request that holds the marker, or undefined.
+// The author of every comment a workflow posts with the GITHUB_TOKEN of its run. Each workflow that looks for its
+// marker (peer-review.yml, issue-invite.yml, issue-claims.yml, guard-proof.yml and model-disclosure.yml) posts with
+// that token alone.
+export const WORKFLOW_LOGIN = 'github-actions[bot]';
+
+// The first comment of an issue or a pull request that a workflow posted with the marker, or undefined. A comment by
+// anyone else that holds the marker, pasted or copied, is ignored: the workflow never edits or deletes it, and it never
+// stands in for the workflow's own comment.
 export async function commentWith(client, number, marker) {
   const comments = await client.all(`/issues/${number}/comments`);
-  return comments.find((comment) => (comment.body ?? '').includes(marker));
+  return comments.find((comment) => comment.user?.login === WORKFLOW_LOGIN && (comment.body ?? '').includes(marker));
 }
 
 export async function hasCommentWith(client, number, marker) {

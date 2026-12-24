@@ -10,6 +10,7 @@ A useful report holds:
 2. What an attacker can do, and from which position: a web page, a site that the visitor approved, a model's answer, a tool's result, or another extension.
 3. The steps that reproduce it, with the smallest page or script that shows it.
 4. What you think the fix is, when you have an idea.
+5. Every AI model that helped you find the problem or write the report, each named in full with its version, such as Claude Opus 5.5, or none. A name that stops before the version, such as Claude or Claude Opus, is not enough.
 
 Reports sent there reach the maintainers.
 

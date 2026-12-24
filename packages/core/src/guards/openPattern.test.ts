@@ -11,6 +11,7 @@ const PATTERNS = [
   /ab*c|a(?=bd)/g, /foo(?!bar)/g, /(?<=a)b+/g, /a{2,3}b?/g, /(?:ab|a)(?:c|bc)/g, /(?i:ab)c/g, /[^ab]{2}$/m, /.a/su,
   /\]\(\s*(?:<([^<>\n]*)>|<?((?:[^()\s>]|\([^()\s>]*\)|\()+))/g, /<([a-z][a-z\d+.-]{1,31}:[^\s<>]*)>/gi,
   /^[\t >*+\-\d.)]*\[(?:\\.|[^\\[\]])+\]:(?=[\s>]*(?:<([^<>\n]*)>|(\S+)))/gmd, /[[a-z]--[aeiou]]{2}/v,
+  /(?=[a-c])(?:\w|_){1,3}(?<!_)x/g, /(?:(?:a)b)+(?:c|d)(?:x)?/g, /(?:[ab](?!c)|(?=d)\w)(?:<|>)(?=\/)/g, /(?:a|)b?/g,
 ];
 const PIECES = ['a', 'b', 'c', 'd', 'x', '_', ' ', '\n', '"', '{', ':', '<', '>', '/', '(', ')', '[', ']', 'f', 'o',
   'r', 'crm_', 'postgres', '](', '\\', '0', 'e', 'tenantRecords', '[r]:', '<s:x', 'bd', 'bar'];
@@ -58,6 +59,9 @@ test('a search resumes where a match may still begin, and at the text\'s end whe
   assert.equal(firstOpen(link, 'See [a](<https://x.example/a b', 0), 6);
   // Read as written, the bare destination ends at the space, but the angle bracket may still close.
   assert.equal(firstOpen(openSearch(/foo(?=bar)/), 'a fooba', 0), 2);
+  // A lookahead of one character is read where it stands, so a run no match can start at is not open.
+  assert.equal(firstOpen(openSearch(/(?=a)\w+!/), '_bc xab', 0), 5);
+  assert.equal(firstOpen(openSearch(/(?=a)\w+!/), '_bc xb', 0), 6);
 });
 
 test('a pattern with a backreference is read again from where it started, as a search of the whole text', () => {

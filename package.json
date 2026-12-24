@@ -1,6 +1,6 @@
 {
   "name": "aiconnect",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "private": true,
   "license": "Apache-2.0",
   "description": "Let visitors connect their own AI account to any website: one click, their plan or credits, no inference bill for the site.",
@@ -15,7 +15,7 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "typecheck": "tsc -b packages/core packages/core/tsconfig.cli.json packages/core/tsconfig.approval-token.json packages/react && tsc -p packages/elements && tsc -p apps/demo",
-    "test": "node --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\" \"examples/web-components/**/*.test.mjs\" \".github/scripts/*.test.mjs\" \"integrations/claude-code/skills/*/scripts/*.test.mjs\"",
+    "test": "node --test \"packages/*/src/**/*.test.ts\" \"apps/*/src/**/*.test.ts\" \"examples/vue/server/**/*.test.ts\" \"examples/web-components/**/*.test.mjs\" \".github/scripts/*.test.mjs\" \"integrations/claude-code/skills/*/scripts/*.test.mjs\" \"integrations/claude-code/skills/*/templates/*.test.mjs\"",
     "e2e": "npm run e2e -w @tensorpass/demo",
     "lint": "eslint .",
     "predev": "npm run build -w packages",
@@ -32,6 +32,7 @@
     "@types/node": "^24.19.2",
     "eslint": "^10.13.0",
     "eslint-plugin-react-hooks": "^7.1.1",
+    "parse5": "^8.1.1",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.72.1"
   },

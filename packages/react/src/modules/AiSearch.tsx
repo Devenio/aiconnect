@@ -1,16 +1,19 @@
 // A search bar that answers. The visitor types or dictates a question in the site's search bar, and the
 // answer streams in a card under it, with the tools it ran, the site's own result cards and the account
 // that answers. The site's own line and the TensorPass credit, when the site gives them, close the module.
-// Each search starts a new conversation; Escape or the bar's clear button empties the bar and the answer.
+// Each search starts a new conversation; Escape or the bar's clear button empties the bar and the answer, and so does
+// the end of the sign in that answered it.
 
-import { useId, useRef } from 'react';
+import { useCallback, useId, useRef } from 'react';
 import type { FormEvent, KeyboardEvent, RefObject } from 'react';
 import { useAiConnect } from '../AiConnectProvider.tsx';
+import { useSignInEnd } from '../useAiChat.ts';
 import { fieldDirection } from './fieldDirection.ts';
 import { isImeKey } from './inputMethod.ts';
 import { ModuleField } from './useFocusHandoff.ts';
 import { AccountBadge } from './parts/AccountBadge.tsx';
 import { AccountMenu } from './parts/AccountMenu.tsx';
+import { ApprovalAlert } from './parts/ApprovalAlert.tsx';
 import { StopButton } from './parts/Composer.tsx';
 import { DictationBar } from './parts/dictation/DictationBar.tsx';
 import { MicButton, useVoiceAvailable } from './parts/dictation/MicButton.tsx';
@@ -57,10 +60,12 @@ function SearchResult(view: TurnView & { chat: ModuleChat }) {
   );
 }
 
-// The search bar's text and keys: Enter searches, starting a new conversation, and Escape or the
-// clear button empties the bar and the answer.
+// useSearchBar holds the search bar's text and its keys. Enter searches and starts a new conversation, and Escape or
+// the clear button empties the bar and the answer. The bar's question goes with the sign in that ends, as its answer
+// does, so the next visitor of the tab does not search it again with their own account.
 function useSearchBar(chat: ModuleChat) {
   const [text, setText] = useDraftText(chat.draft);
+  useSignInEnd(useCallback(() => setText(''), [setText]));
   const search = (question: string) => {
     setText(question);
     chat.reset();
@@ -162,6 +167,7 @@ export function AiSearch({ ref, ...props }: AiSearchProps) {
             <SearchResult chat={chat} toolLabels={props.toolLabels} renderToolResults={props.renderToolResults}
               approvalDetails={props.approvalDetails} />
           ) : <Suggestions items={props.suggestions} onPick={bar.search} />}
+          {props.approval ? <ApprovalAlert chat={chat} labels={props.toolLabels} /> : null}
           <ModuleFoot credit={props.credit}>{props.footer}</ModuleFoot>
         </div>
       </ModuleField.Provider>

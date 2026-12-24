@@ -12,7 +12,7 @@ Every site needs its TensorPass site key, which turns on the free answers, Sign 
 
 On an admin panel or a back office, add `data-free-answers="false"` to the script tag, or `free-answers="false"` to the element: its questions carry the site's own data, and the page keeps the sign in, Explore and the connector without the free answers.
 
-`@0.1` loads the latest 0.1 release from jsDelivr. Pin a full version, such as `@0.1.26`, to keep one release.
+`@0.1` loads the latest 0.1 release from jsDelivr. Pin a full version, such as `@0.1.27`, to keep one release.
 
 The `credit` attribute draws the TensorPass credit under the question box, left out inside the TensorPass app's own browser and kept in Chrome on Android when the app answers the page over the local connection; `credit='{"href": "https://example.com/ai"}'` points its link at your own page. A child with `slot="footer"` adds your own line beside it.
 

@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../processorTime.testing.ts';
 import { compileQuestionPatterns, normalizeForMatching, validateContent, validateQuestion } from './questionGuard.ts';
 import { createChatGuard } from './chatGuard.ts';
 
@@ -57,9 +58,8 @@ test('lets long tokens through in a file and caps the text of the files', () => 
 
 test('reads a file of line breaks up to the attachment cap in linear time', () => {
   const blank = textFile('blank.txt', `a${'\n'.repeat(199_998)}b`);
-  const started = performance.now();
-  assert.deepEqual(validateContent([blank]), { ok: true });
-  assert.ok(performance.now() - started < 500, 'the patterns read 200,000 line breaks in under 500 ms');
+  const time = processorTime(() => assert.deepEqual(validateContent([blank]), { ok: true }));
+  assert.ok(time < 500, 'the patterns read 200,000 line breaks in under 500 ms');
 });
 
 test('stops a system prefix on a line of its own, after blanks and line breaks', () => {

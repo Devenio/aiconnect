@@ -75,6 +75,9 @@ for (const mark of '\\*\x60![hHwW<') {
 const WEB_OR_MAIL = /^(https?:\/\/|mailto:)/i;
 const SCHEME = /^https?:\/\//i;
 const LABEL_LENGTH = 40;
+// What stands for the segments or the characters a shortened address label leaves out.
+const ELIDED = '…';
+const lengthOf = (text: string): number => [...text].length;
 const LINE_BREAK_RUN: InlineRun = { kind: 'text', text: '\n' };
 
 // Whether `href` stays on the page's own site, read as the conversation's guards read it.
@@ -132,12 +135,13 @@ function readablePath(path: string): string {
 }
 
 // The runs of a label that holds a character outside ASCII: each segment holding one is drawn apart, since the
-// link's single direction would draw `shop.example/عروض/2024/12` with its numbers before the Arabic word.
+// link's single direction would draw `shop.example/عروض/2024/12` with its numbers before the Arabic word. The … of a
+// shortened label draws in the link's direction with the slashes around it.
 function segmentRuns(label: string): InlineRun[] {
   const runs: InlineRun[] = [];
   let cursor = 0;
   for (const { 0: segment, index } of label.matchAll(SEGMENT)) {
-    if (!ASCII.test(segment)) {
+    if (!ASCII.test(segment) && segment !== ELIDED) {
       if (index > cursor) {
         runs.push({ kind: 'text', text: label.slice(cursor, index) });
       }
@@ -148,14 +152,39 @@ function segmentRuns(label: string): InlineRun[] {
   return cursor < label.length ? [...runs, { kind: 'text', text: label.slice(cursor) }] : runs;
 }
 
+// A label longer than LABEL_LENGTH characters keeps its host and its last segment, which names the page, and the
+// segments after the host that fit, with … in place of the others: `tensorpass.app/docs/modules/web-components`
+// reads `tensorpass.app/docs/…/web-components`. Cutting at the limit wrote `tensorpass.app/docs/modules/web-compone…`,
+// with the sentence's full stop after it. A label whose host and last segment alone pass the limit is cut at its
+// end, between whole characters.
+function shortened(host: string, path: string): string {
+  const whole = `${host}${path}`;
+  if (lengthOf(whole) <= LABEL_LENGTH) {
+    return whole;
+  }
+  const segments = path.split('/').filter(Boolean);
+  const end = `/${ELIDED}/${segments.at(-1)}`;
+  if (segments.length > 1 && lengthOf(`${host}${end}`) <= LABEL_LENGTH) {
+    let kept = host;
+    for (const segment of segments.slice(0, -1)) {
+      if (lengthOf(`${kept}/${segment}${end}`) > LABEL_LENGTH) {
+        break;
+      }
+      kept = `${kept}/${segment}`;
+    }
+    return `${kept}${end}`;
+  }
+  return `${[...whole].slice(0, LABEL_LENGTH - 1).join('')}${ELIDED}`;
+}
+
 // A bare address as a reader scans it: the host without www, as the URL parser writes it, and the path with its
-// letters decoded, cut at LABEL_LENGTH characters.
+// letters decoded, shortened past LABEL_LENGTH characters.
 function addressLabel(href: string): InlineRun[] {
   const url = new URL(href);
-  const whole = `${url.host.replace(/^www\./i, '')}${readablePath(url.pathname).replace(/\/$/, '')}`;
-  const characters = [...whole];
-  const label = characters.length > LABEL_LENGTH ? `${characters.slice(0, LABEL_LENGTH - 1).join('')}…` : whole;
-  return ASCII.test(whole) ? [{ kind: 'text', text: label }] : segmentRuns(label);
+  const host = url.host.replace(/^www\./i, '');
+  const path = readablePath(url.pathname).replace(/\/$/, '');
+  const label = shortened(host, path);
+  return ASCII.test(`${host}${path}`) ? [{ kind: 'text', text: label }] : segmentRuns(label);
 }
 
 // A CommonMark autolink to the web or to mail, as in `<https://example.com/menu>`: its whole address is the one the
@@ -169,8 +198,19 @@ const AUTOLINK = /<((?:https?|mailto):[^\s<>]+)>/iy;
 // words hold it, and a line of any length is read once. Any other tag stays text.
 const LINE_BREAK = /<br\s*\/?>/iy;
 
+// Whether `address` parses as a URL. `URL.canParse` does this in one call, but Safari gained it only in 17.0
+// and Chromium in 120, and a visitor on an older browser still has to read the answer, so the constructor is
+// asked instead and its refusal read as no, as the core's address reader asks it for `URL.parse`.
+function parses(address: string): boolean {
+  try {
+    return Boolean(new URL(address));
+  } catch {
+    return false;
+  }
+}
+
 function autolinkRun(address: string): InlineRun | null {
-  if (!URL.canParse(address)) {
+  if (!parses(address)) {
     return null;
   }
   if (SCHEME.test(address)) {
@@ -182,7 +222,7 @@ function autolinkRun(address: string): InlineRun | null {
 
 function addressRun(address: string): InlineRun {
   const href = SCHEME.test(address) ? address : `https://${address}`;
-  return URL.canParse(href)
+  return parses(href)
     ? { kind: 'link', runs: addressLabel(href), href, address: true }
     : { kind: 'text', text: address };
 }

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { isToolError } from '@tensorpass/aiconnect';
 import type { ChatMessage, ToolCall } from '@tensorpass/aiconnect';
 import { INTERRUPTED_RESULT, withInterruptedResults } from './interruptedCalls.ts';
+import { conversationKey, readConversation } from './savedConversation.ts';
 
 const ORDER: ToolCall = { id: 'o1', name: 'place_order', arguments: { title: 'Piranesi' } };
 const SEARCH: ToolCall = { id: 's1', name: 'search_books', arguments: { mood: 'calm' } };
@@ -48,3 +49,36 @@ test('a conversation whose calls all have results is returned as it is', () => {
   ];
   assert.equal(withInterruptedResults(messages), messages);
 });
+
+// A conversation 0.1.26 kept: the two answers of one question both named their call `call_0`, and the page went before
+// the second call's result came.
+const FIND: ToolCall = { id: 'call_0', name: 'search_books', arguments: { title: 'Piranesi' } };
+const BUY: ToolCall = { id: 'call_0', name: 'place_order', arguments: { book: 7 } };
+const repeated: ChatMessage[] = [
+  { role: 'user', content: 'Find Piranesi and order it' },
+  { role: 'assistant', content: '', toolCalls: [FIND] },
+  result(FIND, '{"book":7}'),
+  { role: 'assistant', content: '', toolCalls: [BUY] },
+];
+
+test('a call that reuses the id of an earlier answer\'s call gets the interrupted result of its own', () => {
+  assert.deepEqual(withInterruptedResults(repeated), [...repeated, result(BUY, INTERRUPTED_RESULT)]);
+});
+
+test('a conversation 0.1.26 kept with a repeated call id reads back with a result after each call, each its own',
+  () => {
+    const values = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => void values.set(key, value),
+      removeItem: (key: string) => void values.delete(key),
+    } as Storage;
+    const key = conversationKey({ variant: 'inline', system: 'Books' });
+    const turns = [{ question: 'Find Piranesi and order it', answer: '', tools: [] }];
+    values.set(key, JSON.stringify({ format: 2, account: null, open: false, turns, exchanges: [repeated] }));
+    const bought = { ...BUY, id: 'call_1' };
+    assert.deepEqual(readConversation(key, storage)?.exchanges, [[
+      ...repeated.slice(0, 3), { role: 'assistant', content: '', toolCalls: [bought] },
+      result(bought, INTERRUPTED_RESULT),
+    ]]);
+  });

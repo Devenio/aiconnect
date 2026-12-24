@@ -4,7 +4,7 @@
 // reads that the visitor declined or did not answer, Auto and Trust never skip either check, a
 // call handed to a second person tells the model whom it waits for, a ticket the chat cannot follow reads as not sent,
 // a ticket that comes back after Stop is withdrawn, and a rule asking for both hands the visitor's token to the second
-// person.
+// person, or settles the card as declined when the request for that person is not sent.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -14,7 +14,7 @@ import { DECLINED, expired } from './approval/approvalGate.ts';
 import { createApprovalMemory } from './approval/approvalMemory.ts';
 import type { ApprovalAnswer, ApprovalPolicy, ApprovalRequest, ApprovalUpdate } from './approval/approvalPolicy.ts';
 import { approvalPolicyOf } from './approval/approvalPolicy.ts';
-import { UNSENT_COSIGN, waitingForApproval } from './approval/secondFactor.ts';
+import { NO_COSIGN, UNSENT_COSIGN, waitingForApproval } from './approval/secondFactor.ts';
 import type { CosignRequest, CosignTicket, VerifyRequest } from './approval/secondFactor.ts';
 import { runConversation } from './toolLoop.ts';
 import type { ChatMessage, ChatRequest, ProviderSession, ToolCall, ToolCallOptions, ToolSource } from './types.ts';
@@ -322,6 +322,29 @@ test('a rule asking for both takes the factor first, then hands the visitor\'s t
     assert.equal(asked[0].approvalToken, 'token-for-d1');
     assert.deepEqual(updates.map((update) => update.status), ['approved', 'cosigning']);
     assert.equal(requests[1].messages.at(-1)?.content, waitingForApproval('Dana'));
+  });
+
+test('a rule asking for both settles the card as declined when the request for the second person is not sent',
+  async () => {
+    const unsent: [string, ApprovalPolicy['requestCosign'], string][] = [
+      ['a request that fails', async () => {
+        throw new Error('The approval service is down');
+      }, UNSENT_COSIGN],
+      ['a ticket the chat cannot follow', async () => ({ id: '', approver: 'Dana' }), UNSENT_COSIGN],
+      ['no way to ask', undefined, NO_COSIGN],
+    ];
+    for (const [name, requestCosign, refusal] of unsent) {
+      const { tools, ran } = shop();
+      const { session, requests } = playedSession([calling(DELETE), says('Not sent.')]);
+      const { approval, updates } = answering({
+        mode: 'trust', rules: [{ tool: 'delete_order', effect: ['verify', 'cosign'] }], ...factorSite('passkey').policy,
+        requestCosign,
+      }, ['verify']);
+      await runConversation({ session, tools, messages: QUESTION, approval });
+      assert.equal(ran.length, 0, name);
+      assert.deepEqual(updates.map((update) => update.status), ['approved', 'declined'], name);
+      assert.equal(requests[1].messages.at(-1)?.content, refusal, name);
+    }
   });
 
 test('a Stop once the factor passed sends no request for the second person and runs nothing', async () => {

@@ -1,8 +1,9 @@
 // The approval card in a turn, drawn with the conversation parts in each built in language: a card that waits with
-// its three buttons, one a site's rule asks for with two, the site's own details, a card the answer's Stop left open,
-// a blocked call with its reason and "Allow anyway" once the answer ended, a declined call and an expired one, a call
-// approved on its line, the factor's step with a passkey or a code, a call that waits for a second person and its
-// outcome, and the words of the card in the five languages.
+// its three buttons, disabled as they come in, one a site's rule asks for with two, the site's own details, each
+// argument the call sends, null and an empty text included, a card the answer's Stop left open, a blocked call with
+// its reason and "Allow anyway" once the answer ended, a declined call and an expired one, a call approved on its
+// line, the card of a tool whose title is empty or holds only spaces, the factor's step with a passkey or a code, a
+// call that waits for a second person and its outcome, and the words of the card in the five languages.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -12,8 +13,10 @@ import { fileURLToPath } from 'node:url';
 import { transformSync } from 'esbuild';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { createApprovalMemory, createChatGuard } from '@tensorpass/aiconnect';
 import { builtInApprovalMessages } from '../../approvalMessages.ts';
 import type { ApprovalMessages } from '../../approvalMessages.ts';
+import { runApproval } from '../../chatApproval.ts';
 import type { Locale } from '../../pickerMessages.ts';
 import type { ChatTurn, ToolActivity } from '../../useAiChat.ts';
 
@@ -48,6 +51,12 @@ function drawn(activity: Partial<ToolActivity>, { live = true, locale = 'en' as 
   }));
 }
 
+// A turn drawn in English, with no label of the site.
+const drawnTurn = (turn: ChatTurn, live = true) => renderToStaticMarkup(createElement(parts.PartsProvider, {
+  children: createElement(parts.TurnBody, { turn, live, stopped: false, view: {}, linkAllowed: () => false,
+    attachments: [] }),
+}));
+
 const buttons = (html: string) => [...html.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((match) => match[1]);
 
 test('a card that waits names the action, shows the arguments as fields and offers three answers', () => {
@@ -56,6 +65,19 @@ test('a card that waits names the action, shows the arguments as fields and offe
   assert.match(html, /<dt>title<\/dt><dd>Piranesi<\/dd><\/div><div><dt>copies<\/dt><dd>2<\/dd>/);
   assert.deepEqual(buttons(html), ['Approve', 'Decline', 'Always approve in this chat']);
   assert.ok(!html.includes('aic-thinking'), 'a card that waits holds no thinking line');
+});
+
+test('a card\'s buttons come in disabled, so a click meant for the card before answers nothing', () => {
+  const html = drawn({ approval: { status: 'pending', offersKind: true }, decide });
+  const disabled = [...html.matchAll(/<button[^>]*disabled=""[^>]*>([^<]*)<\/button>/g)].map((match) => match[1]);
+  assert.deepEqual(disabled, ['Approve', 'Decline', 'Always approve in this chat']);
+});
+
+test('a card shows an argument that is null, an empty text or a text of spaces, as Approve sends it', () => {
+  const call = { id: 'r1', name: 'refund_order', arguments: { order: 7, amount: null, note: '', reason: '  ' } };
+  const html = drawn({ call, approval: { status: 'pending', offersKind: true }, decide });
+  const fields = [...html.matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g)].map((match) => `${match[1]} ${match[2]}`);
+  assert.deepEqual(fields, ['order 7', 'amount null', 'note &quot;&quot;', 'reason &quot;  &quot;']);
 });
 
 test('a card a site\'s rule asks for offers no "always approve", and a site draws its own details', () => {
@@ -108,12 +130,28 @@ test('a tool the site hides and names nowhere shows its card under a generic nam
   assert.match(turnHidden, /Order a book/, 'the site\'s label still names it');
   const turn: ChatTurn = { question: 'q', answer: '', tools: [{ call: { ...CALL, name: 'internal_refund' },
     result: null, visible: false, approval: { status: 'pending' }, decide }] };
-  const html = renderToStaticMarkup(createElement(parts.PartsProvider, {
-    children: createElement(parts.TurnBody, { turn, live: true, stopped: false, view: {}, linkAllowed: () => false,
-      attachments: [] }),
-  }));
+  const html = drawnTurn(turn);
   assert.match(html, /<span class="aic-approval-action">This action<\/span>/);
   assert.ok(!html.includes('internal_refund'));
+});
+
+test('the card of a tool whose title is empty or holds only spaces names the tool, waiting or blocked', () => {
+  const call = { id: 'd1', name: 'delete_all', arguments: {} };
+  for (const title of ['', '   ']) {
+    const tool = { name: 'delete_all', title, description: 'Delete every order', inputSchema: {} };
+    let turn: ChatTurn = { question: 'Clean up my orders', answer: '', tools: [] };
+    const approval = runApproval({
+      setting: 'ask', memory: createApprovalMemory(), guard: createChatGuard(), allowAnyway: decide,
+      updateTurn: (change) => {
+        turn = change(turn);
+      },
+      callShown: decide, keepBlock: decide,
+    });
+    void approval.ask({ call, tool, reason: 'mode', fellBack: false });
+    assert.match(drawnTurn(turn), /Approve this action\? <span class="aic-approval-action">delete_all<\/span>/, title);
+    approval.onUpdate?.(call, { status: 'blocked', reason: 'You did not ask for it.' }, tool);
+    assert.match(drawnTurn(turn, false), /Action blocked <span class="aic-approval-action">delete_all<\/span>/, title);
+  }
 });
 
 test('a card at the factor\'s step offers the passkey or a code field in place of Approve, then says it checks', () => {

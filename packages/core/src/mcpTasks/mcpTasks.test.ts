@@ -1,6 +1,7 @@
 // A site's tool that its MCP server runs as a task (mcpToolSource.ts, mcpTasks/): the client follows the task to its
-// end, records it under the model's call id while it runs, resumes the call after a page that loaded again without
-// running the tool again, cancels the task on the visitor's Stop, and leaves it running when the chat leaves the page.
+// end, records it under the conversation and the model's call id while it runs, resumes the call after a page that
+// loaded again without running the tool again, cancels the task on the visitor's Stop, and leaves it running when the
+// chat leaves the page.
 // Servers of both revisions answer over real HTTP (taskServers.testing.ts), and the tab's sessionStorage is a map.
 
 import assert from 'node:assert/strict';
@@ -10,6 +11,8 @@ import { TaskChannel } from './taskChannel.ts';
 import { legacyTaskServer, listening, modernTaskServer, sessionedLegacyTaskServer } from './taskServers.testing.ts';
 
 const INTERRUPTED = 'Tool error: This action was interrupted. Its outcome is unknown; check before doing it again.';
+// The conversation the test's calls belong to, which each call and each resume names, as the conversation loop does.
+const CHAT = { conversationId: 'aiconnect:chat:hook:books' };
 
 type Context = { after: (fn: () => void) => void };
 
@@ -55,31 +58,33 @@ function pageLeftAtEnd(t: Context): AbortSignal {
 const SERVERS = [['2026-07-28', modernTaskServer], ['2025-11-25', legacyTaskServer]] as const;
 
 for (const [revision, serve] of SERVERS) {
-  test(`a ${revision} task is followed to its result and recorded under the call id while it runs`, async (t) => {
-    const tab = openTab(t);
-    const server = serve();
-    const source = await sourceOn(await listening(server.http, t));
-    const call = source.callTool('report', {}, { callId: 'c1' });
-    const taskId = await server.created;
-    await settle();
-    assert.deepEqual([...tab.values()], [taskId]);
-    assert.match([...tab.keys()][0], /^aiconnect:mcp-task:http:\/\/127\.0\.0\.1:\d+\/mcp:c1$/);
-    server.finish('The report is ready');
-    assert.equal(await call, 'The report is ready');
-    assert.equal(tab.size, 0, 'the entry goes once the task ended');
-    assert.equal(server.runs(), 1);
-  });
+  test(`a ${revision} task is followed to its result and recorded under its conversation and call id while it runs`,
+    async (t) => {
+      const tab = openTab(t);
+      const server = serve();
+      const source = await sourceOn(await listening(server.http, t));
+      const call = source.callTool('report', {}, { ...CHAT, callId: 'c1' });
+      const taskId = await server.created;
+      await settle();
+      assert.deepEqual([...tab.values()], [taskId]);
+      const named = /^aiconnect:task:aiconnect%3Achat%3Ahook%3Abooks:http:\/\/127\.0\.0\.1:\d+\/mcp:c1$/;
+      assert.match([...tab.keys()][0], named, 'the key names the conversation, the server and the call');
+      server.finish('The report is ready');
+      assert.equal(await call, 'The report is ready');
+      assert.equal(tab.size, 0, 'the entry goes once the task ended');
+      assert.equal(server.runs(), 1);
+    });
 
   test(`a page that loads again resumes the ${revision} call and runs nothing again`, async (t) => {
     const tab = openTab(t);
     const server = serve();
     const url = await listening(server.http, t);
     const before = await sourceOn(url);
-    void before.callTool('report', {}, { callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
+    void before.callTool('report', {}, { ...CHAT, callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
     await server.created;
     await settle();
     const after = new McpToolSource(url);
-    const resumed = after.resume('report', 'c1');
+    const resumed = after.resume('report', 'c1', CHAT);
     await settle();
     server.finish('The report is ready');
     assert.equal(await resumed, 'The report is ready');
@@ -93,7 +98,7 @@ for (const [revision, serve] of SERVERS) {
     const server = serve();
     const source = await sourceOn(await listening(server.http, t));
     const leaving = new AbortController();
-    const left = source.callTool('report', {}, { callId: 'c1', signal: leaving.signal });
+    const left = source.callTool('report', {}, { ...CHAT, callId: 'c1', signal: leaving.signal });
     const taskId = await server.created;
     await settle();
     leaving.abort(leftPage());
@@ -102,7 +107,7 @@ for (const [revision, serve] of SERVERS) {
     assert.deepEqual(server.cancels(), [], 'leaving cancels nothing');
     assert.deepEqual([...tab.values()], [taskId], 'the next page finds the task');
     const stop = new AbortController();
-    const resumed = source.resume('report', 'c1', { signal: stop.signal });
+    const resumed = source.resume('report', 'c1', { ...CHAT, signal: stop.signal });
     await settle();
     stop.abort();
     await assert.rejects(resumed);
@@ -115,7 +120,7 @@ for (const [revision, serve] of SERVERS) {
     openTab(t);
     const server = serve();
     const source = await sourceOn(await listening(server.http, t));
-    const call = source.callTool('report', {}, { callId: 'c1' });
+    const call = source.callTool('report', {}, { ...CHAT, callId: 'c1' });
     await server.created;
     await settle();
     server.fail('The archive is offline');
@@ -126,11 +131,12 @@ for (const [revision, serve] of SERVERS) {
     openTab(t);
     const server = serve();
     const url = await listening(server.http, t);
-    void (await sourceOn(url)).callTool('report', {}, { callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
+    const before = await sourceOn(url);
+    void before.callTool('report', {}, { ...CHAT, callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
     await server.created;
     await settle();
     server.forget();
-    assert.equal(await new McpToolSource(url).resume('report', 'c1'), INTERRUPTED);
+    assert.equal(await new McpToolSource(url).resume('report', 'c1', CHAT), INTERRUPTED);
     assert.equal(server.runs(), 1);
   });
 }
@@ -140,11 +146,12 @@ test('a 2025-11-25 server with sessions resumes a page\'s call as interrupted, s
     openTab(t);
     const server = sessionedLegacyTaskServer();
     const url = await listening(server.http, t);
-    void (await sourceOn(url)).callTool('report', {}, { callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
+    const before = await sourceOn(url);
+    void before.callTool('report', {}, { ...CHAT, callId: 'c1', signal: pageLeftAtEnd(t) }).catch(() => {});
     await server.created;
     await settle();
     const after = await sourceOn(url);
-    assert.equal(await after.resume('report', 'c1'), INTERRUPTED);
+    assert.equal(await after.resume('report', 'c1', CHAT), INTERRUPTED);
     assert.equal(server.runs(), 1);
   });
 
@@ -152,7 +159,7 @@ test('a call the source never started as a task resumes as null, at once and wit
   openTab(t);
   const server = modernTaskServer();
   const source = await sourceOn(await listening(server.http, t));
-  assert.equal(source.resume('report', 'never-started'), null);
+  assert.equal(source.resume('report', 'never-started', CHAT), null);
   assert.equal(server.runs(), 0);
 });
 
@@ -210,10 +217,14 @@ test('a dropped subscription opens again and reads the task once more, so a stat
     assert.equal(server.gets(), 2);
   });
 
-// The failures of a request that never reached the server: a network that is down, and a gateway whose server is.
+// The failures of a request the server gave no answer to: a network that is down, a gateway whose server is, and an
+// answer cut on its way.
+const CUT_ANSWER = { status: 200, headers: { 'content-type': 'application/json' } };
+
 const OUTAGES = [
   ['the network is down', () => Promise.reject(new TypeError('fetch failed'))],
   ['a gateway answers 503', () => Promise.resolve(new Response('Service Unavailable', { status: 503 }))],
+  ['the answer is cut', () => Promise.resolve(new Response('{"jsonrpc":"2.0",', CUT_ANSWER))],
 ] as const;
 
 for (const [outage, fail] of OUTAGES) {

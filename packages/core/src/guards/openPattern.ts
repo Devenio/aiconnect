@@ -9,8 +9,9 @@
 // first element whole and the rest open, or its first element open; for a repetition, whole copies and then an
 // open one; for a group, each of its alternatives open. An assertion that may read past the end, a lookahead,
 // `\b`, `$`, is left out where it stands at the end, so more texts count as open, never fewer, and a lookahead's
-// own text counts as read. A source this reading does not cover, such as one with a backreference, falls back
-// to reading the whole text at every check.
+// own text counts as read. A lookahead of one character is kept, since it reads no further than a character of
+// the sequence does. A source this reading does not cover, such as one with a backreference, falls back to
+// reading the whole text at every check.
 
 const END = String.raw`(?![\s\S])`;
 // Past this length, the built expression is not worth its cost and the whole text is read again instead.
@@ -171,28 +172,44 @@ function whole(node: Node): string {
   }
 }
 
-// The texts running to the end that the sequence's nodes from `from` on could start with.
-function open(sequence: Node[], from = 0): string {
+// The texts running to the end that the sequence's nodes from `from` on could start with. At the attempt's start,
+// where `start` holds, the text that ends there is left to the one test of the end that `openSource` adds, so a
+// position no match can start at costs a test of its first character and no test of the end.
+function open(sequence: Node[], from = 0, start = false): string {
   const node = sequence[from];
   if (node === undefined) {
     return END;
+  }
+  // A group of one alternative reads as its nodes within the sequence, so they are not read twice, whole and open.
+  if (node.kind === 'group' && node.opening === '(?:' && node.body.length === 1) {
+    return open([...node.body[0], ...sequence.slice(from + 1)], 0, start);
+  }
+  const ended = start ? '' : `|${END}`;
+  if (node.kind === 'lookaround') {
+    // A lookaround reads no text, so the attempt is still at its start after one.
+    const rest = open(sequence, from + 1, start);
+    if (node.ahead && node.body.every(([only, ...more]) => more.length === 0 && only?.kind === 'character')) {
+      // One character ahead is known unless the text ends there, as a character the sequence reads is.
+      return `(?:${whole(node)}${rest}${ended})`;
+    }
+    return node.ahead ? `(?:${rest}|${openBody(node.body, start)})` : rest;
   }
   const rest = open(sequence, from + 1);
   switch (node.kind) {
     case 'character':
     case 'assertion':
-      return `(?:${node.source}${rest}|${END})`;
+      return `(?:${node.source}${rest}${ended})`;
+    // Last in the sequence, a group or a repetition read whole is one of the texts its open reading takes.
     case 'group':
-      return `(?:${whole(node)}${rest}|${node.opening}${openBody(node.body)}))`;
-    case 'lookaround':
-      return node.ahead ? `(?:${rest}|${openBody(node.body)})` : rest;
+      return rest === END ? `${node.opening}${openBody(node.body, start)})`
+        : `(?:${whole(node)}${rest}|${node.opening}${openBody(node.body, start)}))`;
     case 'repetition':
-      return `(?:${whole(node)}${rest}|${openRepetition(node)})`;
+      return rest === END ? openRepetition(node) : `(?:${whole(node)}${rest}|${openRepetition(node)})`;
   }
 }
 
-function openBody(body: Node[][]): string {
-  return body.map((sequence) => open(sequence)).join('|');
+function openBody(body: Node[][], start = false): string {
+  return body.map((sequence) => open(sequence, 0, start)).join('|');
 }
 
 // Fewer whole copies than the most the repetition takes, then one open copy.
@@ -216,7 +233,7 @@ const searches = new WeakMap<RegExp, OpenSearch>();
 function openSource(re: RegExp): string | null {
   try {
     const body = new SourceReader(re.source, /[uv]/.test(re.flags), re.flags.includes('v')).read();
-    const source = `(?:${openBody(body)})`;
+    const source = `(?:${openBody(body, true)}|${END})`;
     return source.length <= LONGEST_OPEN_SOURCE ? source : null;
   } catch (error) {
     if (error instanceof Unsupported) {

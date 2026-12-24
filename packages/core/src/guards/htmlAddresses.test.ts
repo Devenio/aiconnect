@@ -94,9 +94,11 @@ test('stops an image tag, written as <img> or <image>', () => {
   assert.equal(stopped('<svg><image href="/logo.png"/></svg>'), 'image');
 });
 
+// The first two write `javascript:`, which only the reading of HTML judges: markdown-it, which escapes the answer's
+// HTML by default, links a `//evil.example/x` written after a quote as text, and the guard stops it there.
 test('a tag inside an attribute\'s value or a comment is text, as the browser reads it', () => {
-  assert.equal(stopped('<a title=\'<a href="//evil.example/x">\'>x</a>'), null);
-  assert.equal(stopped('<!-- <a href="//evil.example/x"> -->'), null);
+  assert.equal(stopped('<a title=\'<a href="javascript:alert(1)">\'>x</a>'), null);
+  assert.equal(stopped('<!-- <a href="javascript:alert(1)"> -->'), null);
   assert.equal(stopped('<!--> <a href="//evil.example/x">'), 'link');
   assert.equal(stopped('<!---> <a href="//evil.example/x">'), 'link');
   assert.equal(stopped('<!-- x --!> <a href="//evil.example/x">'), 'link');

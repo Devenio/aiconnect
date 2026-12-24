@@ -48,6 +48,7 @@ export function useCallback(callback) {
 export function useEffect(effect) {
   cells.effects.push(effect);
 }
+export const useLayoutEffect = useEffect;
 `;
 const providerStandIn = 'export function useAiConnect() { return globalThis.aiChatTestCells.context; }';
 

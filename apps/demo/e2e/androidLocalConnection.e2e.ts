@@ -221,7 +221,8 @@ test('Use TensorPass hands over to the app, and the answer streams over the loca
 
     await page.reload();
     await expect(page.getByRole('textbox', { name: 'Ask a question' })).toBeVisible();
-    expect(app.origins).toEqual([ORIGIN, ORIGIN, ORIGIN]);
+    // The page shows its text box from the kept session before its new socket reaches the app.
+    await expect.poll(() => app.origins).toEqual([ORIGIN, ORIGIN, ORIGIN]);
 
     const other = await page.context().newPage();
     await other.goto(PAGE);

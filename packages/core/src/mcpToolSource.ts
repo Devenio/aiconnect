@@ -13,30 +13,36 @@
 // server and reads to the model as interrupted with an unknown outcome, since the tool may have acted. A server that
 // runs tools as tasks (MCP Tasks, mcpTasks/) answers a call with a task it keeps, and the client waits for the task's
 // result: through `subscriptions/listen` on a server of the 2026-07-28 revision (modernTasks.ts), and through
-// `tasks/result` on one of 2025-11-25 (legacyTasks.ts). The source records each task under the id of the model's
-// call (`callId`, mcpTasks/taskRecord.ts) until it ends, and `resume` waits for the task of a call whose result never
-// reached the conversation, as after a page that loaded again, with no `tools/call`. The visitor's Stop cancels a
-// task, and a signal aborted for another reason, as a chat that leaves the page, stops the waiting and leaves the task
-// to run and in the record.
+// `tasks/result` on one of 2025-11-25 (legacyTasks.ts). The source records each task under the conversation and the id
+// of the model's call (`conversationId` and `callId`, mcpTasks/taskRecord.ts) until it ends, and `resume` waits for the
+// task of a call of the same conversation whose result never reached it, as after a page that loaded again, with no
+// `tools/call`. The visitor's Stop cancels a task, and a signal aborted for another reason, as a chat that leaves the
+// page, stops the waiting and leaves the task to run and in the record. A call whose answer was lost on its way
+// (neverAnswered.ts), as when the visitor leaves the page while the server places an order, reads as interrupted too:
+// told that the tool failed, the model may place the order again.
 
 import {
   Client, SdkError, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport,
 } from '@modelcontextprotocol/client';
 import { DefaultJsonSchemaValidator } from '@modelcontextprotocol/client/_shims';
 import { APPROVAL_TOKEN_META } from './approvalTokenMeta.ts';
+import { IDEMPOTENCY_KEY_META } from './idempotencyKeyMeta.ts';
 import { mcpServerConnected } from './mcpAnnouncement.ts';
 import { legacyResult, runsAsTask, startTask } from './mcpTasks/legacyTasks.ts';
 import { awaitTask, callOnChannel } from './mcpTasks/modernTasks.ts';
 import { OutputCheck } from './mcpTasks/outputCheck.ts';
 import { TaskChannel } from './mcpTasks/taskChannel.ts';
 import { TaskRecord } from './mcpTasks/taskRecord.ts';
+import type { CallAddress } from './mcpTasks/taskRecord.ts';
 import { stoppedByVisitor, TASKS_EXTENSION } from './mcpTasks/taskShapes.ts';
 import type { CallOutcome, TaskState, ToolCallParams } from './mcpTasks/taskShapes.ts';
 import { toolResultContent, toolResultText } from './mcpToolResult.ts';
+import { answerLost } from './neverAnswered.ts';
 import { INTERRUPTED, toolError } from './toolError.ts';
 import type {
   ToolAnnotations, ToolCallOptions, ToolDefinition, ToolListOptions, ToolResultPart, ToolResumeOptions, ToolSource,
 } from './types.ts';
+import { randomToken } from './webAccounts/pkce.ts';
 
 // The fetch the client sends its requests with, called with the server's address and the request.
 export type McpFetch = (url: string | URL, init?: RequestInit) => Promise<Response>;
@@ -49,6 +55,9 @@ export interface McpToolSourceOptions {
   // token.
   announce?: boolean;
 }
+
+// The random bytes of a call's idempotency key, as many as a random UUID holds.
+const IDEMPOTENCY_KEY_BYTES = 16;
 
 // The version the client gives of itself.
 const CLIENT_VERSION = '0.1.0';
@@ -106,13 +115,15 @@ function callOptions(signal: AbortSignal | undefined) {
 }
 
 // The result of the `tools/call` request alone, or null when the server sent no result and no progress for 60
-// seconds. The client rejects a call the page's signal aborted with the same code, so a stopped answer is told apart
-// by its signal. A handshake that times out before the call is sent stays an error, since the tool never ran.
+// seconds, or when its answer was lost. The client rejects a call the page's signal aborted with the same errors, so a
+// stopped answer is told apart by its signal. A handshake that fails before the call is sent stays an error, since the
+// tool never ran.
 async function unlessSilent<T>(call: Promise<T>, signal?: AbortSignal): Promise<T | null> {
   try {
     return await call;
   } catch (error) {
-    if (!signal?.aborted && error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout) {
+    const timedOut = error instanceof SdkError && error.code === SdkErrorCode.RequestTimeout;
+    if (!signal?.aborted && (timedOut || answerLost(error))) {
       return null;
     }
     throw error;
@@ -265,8 +276,9 @@ export class McpToolSource implements ToolSource {
     }
     return tools.map((tool) => {
       // MCP 2025-06-18 gave tools a title of their own. Servers of earlier revisions have it among the annotations,
-      // so that revision has a client read `annotations.title` before it falls back to the name.
-      const title = tool.title ?? tool.annotations?.title;
+      // so that revision has a client read `annotations.title` before it falls back to the name. A title that is
+      // empty or holds only spaces names nothing, so the next one names the tool.
+      const title = [tool.title, tool.annotations?.title].find((text) => text?.trim());
       const annotations = hintsOf(tool.annotations);
       return {
         name: tool.name,
@@ -312,34 +324,42 @@ export class McpToolSource implements ToolSource {
     return result && { result };
   }
 
-  // Runs `work` for the call `callId`, whose task stays in the record until its outcome is known: a chat that leaves
+  // Runs `work` for the call at `call`, whose task stays in the record until its outcome is known: a chat that leaves
   // the page stops waiting and leaves the task there for the next page.
-  private async tracked(callId: string | undefined, signal: AbortSignal | undefined,
+  private async tracked(call: CallAddress | null, signal: AbortSignal | undefined,
     work: () => Promise<CallOutcome>): Promise<CallOutcome> {
     try {
       return await work();
     } finally {
       const left = signal?.aborted === true && !stoppedByVisitor(signal);
-      if (callId !== undefined && !left) {
-        this.tasks.delete(callId);
+      if (call && !left) {
+        this.tasks.delete(call);
       }
     }
   }
 
   // A stopped answer aborts the call's request, which rejects at once in place of the client's timeout. A server that
-  // sends progress keeps the call open for as long as it works, and one silent for 60 seconds ends it with the
-  // interrupted result, since the tool may have acted before the client gave up. A task the server runs the call as is
-  // recorded under `callId` and awaited until it ends. Every block of the result reaches the model (see
-  // mcpToolResult.ts): its images as images when `images` says the model reads them, and as text otherwise. A result
-  // marked as an error stays a tool error, in text, and so do a task's failure and its cancellation. A call the
-  // visitor's second factor confirmed carries its approval token in `_meta`, for the server to verify before it writes.
+  // sends progress keeps the call open for as long as it works, and one silent for 60 seconds, or whose answer is lost,
+  // ends it with the interrupted result, since the tool may have acted all the same. A task the server runs the call as
+  // is recorded under `conversationId` and `callId` and awaited until it ends. Every block of the result reaches the
+  // model (see mcpToolResult.ts): its images as images when `images` says the model reads them, and as text otherwise.
+  // A result marked as an error stays a tool error, in text, and so do a task's failure and its cancellation. A call
+  // the visitor's second factor confirmed carries its approval token in `_meta`, for the server to verify before it
+  // writes. Every call carries an idempotency key there, drawn once per call. Each copy of the request holds the same
+  // one, whether the browser or this source sends it again, so the server can run the action once.
   async callTool(name: string, args: Record<string, unknown>,
-    { signal, images = false, approvalToken, callId }: ToolCallOptions = {},
+    { signal, images = false, approvalToken, callId, conversationId }: ToolCallOptions = {},
   ): Promise<string | ToolResultPart[]> {
-    const meta = approvalToken ? { _meta: { [APPROVAL_TOKEN_META]: approvalToken } } : {};
-    const params: ToolCallParams = { name, arguments: args, ...meta };
-    const onTask = (taskId: string) => callId !== undefined && this.tasks.set(callId, taskId);
-    const outcome = await this.tracked(callId, signal, () => this.outcome({ name, params, signal, onTask }));
+    const _meta = {
+      [IDEMPOTENCY_KEY_META]: randomToken(IDEMPOTENCY_KEY_BYTES),
+      ...(approvalToken && { [APPROVAL_TOKEN_META]: approvalToken }),
+    };
+    const params: ToolCallParams = { name, arguments: args, _meta };
+    // A call of no conversation gets no record, since another conversation without one may share this source and
+    // the call's id.
+    const call = callId !== undefined && conversationId !== undefined ? { callId, conversationId } : null;
+    const onTask = (taskId: string) => call && this.tasks.set(call, taskId);
+    const outcome = await this.tracked(call, signal, () => this.outcome({ name, params, signal, onTask }));
     return readOutcome(outcome, images);
   }
 
@@ -352,13 +372,13 @@ export class McpToolSource implements ToolSource {
     return outcome;
   }
 
-  // Waits for the task `taskId` of the call `callId` of the tool `name`, and gives its result as a call would.
-  private async resumeHeld(name: string, callId: string, taskId: string,
+  // Waits for the task `taskId` of the call at `call` of the tool `name`, and gives its result as a call would.
+  private async resumeHeld(name: string, call: CallAddress, taskId: string,
     { signal, images = false }: ToolResumeOptions): Promise<string | ToolResultPart[]> {
     const connection = await this.connected();
     const { client } = connection;
     const task = resumedTask(taskId);
-    const outcome = await this.tracked(callId, signal, async () => {
+    const outcome = await this.tracked(call, signal, async () => {
       if (offersTasks(client)) {
         return this.checked(name, await awaitTask(this.channelOf(connection), task, signal));
       }
@@ -368,14 +388,20 @@ export class McpToolSource implements ToolSource {
     return readOutcome(outcome, images);
   }
 
-  // Gives null at once, before any request, when the source recorded no task for the call `callId`, as for a call that
-  // ran as an ordinary call; the loop then gives the call the interrupted result with no card. Otherwise it waits for
-  // that task, recorded on this page or an earlier one, with no `tools/call`, and gives its result checked against the
-  // output schema of the tool `name`. A task the server no longer knows, and a server that no longer runs tools as
-  // tasks, give the interrupted result. Aborting `signal` with the visitor's Stop cancels the task, and any other
-  // reason stops the wait.
+  // Gives null at once, before any request, when the source recorded no task for the call `callId` of the conversation
+  // `options.conversationId`, as for a call that ran as an ordinary call, a call of another conversation or a call of
+  // no conversation, which the source records nothing for; the loop then gives the call the interrupted result with
+  // no card. Otherwise it waits for that task, recorded on this page or an earlier one, with no `tools/call`, and gives
+  // its result checked against the output schema of the tool `name`. A task the server no longer knows, and a server
+  // that no longer runs tools as tasks, give the interrupted result. Aborting `signal` with the visitor's Stop cancels
+  // the task, and any other reason stops the wait.
   resume(name: string, callId: string, options: ToolResumeOptions = {}): Promise<string | ToolResultPart[]> | null {
-    const taskId = this.tasks.get(callId);
-    return taskId === null ? null : this.resumeHeld(name, callId, taskId, options);
+    const { conversationId } = options;
+    if (conversationId === undefined) {
+      return null;
+    }
+    const call = { callId, conversationId };
+    const taskId = this.tasks.get(call);
+    return taskId === null ? null : this.resumeHeld(name, call, taskId, options);
   }
 }

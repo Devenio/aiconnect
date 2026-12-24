@@ -119,6 +119,19 @@ test('a page that publishes nothing has no server', async () => {
   assert.equal(await discoverMcpServer({ origin: 'https://example.com', fetch }), null);
 });
 
+test('a page whose origin is no web address has no catalog, and its link still leads to its card', async () => {
+  // A sandboxed frame and a `data:` page report the origin `null`, and a file has no host to hold a catalog.
+  for (const origin of ['null', '', 'about:blank', 'file://']) {
+    const { fetch, asked } = site({});
+    assert.equal(await discoverMcpServer({ origin, fetch }), null, `origin ${JSON.stringify(origin)}`);
+    assert.deepEqual(asked, [], `origin ${JSON.stringify(origin)}`);
+  }
+  const { fetch, asked } = site({ 'https://example.com/card.json': card([streamable('https://example.com/mcp')]) });
+  const server = await discoverMcpServer({ origin: 'null', links: ['https://example.com/card.json'], fetch });
+  assert.equal(server?.endpoint, 'https://example.com/mcp');
+  assert.deepEqual(asked, ['https://example.com/card.json']);
+});
+
 test('a failed request is a missing document, and a stopped discovery rejects', async () => {
   const failing = async () => {
     throw new TypeError('Failed to fetch');

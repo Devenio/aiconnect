@@ -1,13 +1,26 @@
-# A contributor's pull request that changes the guards (packages/core/src/guards) must carry the trace of a leak of a
+# Two checks on a contributor's pull request, one per job.
+# The job trace: a pull request that changes the guards (packages/core/src/guards) must carry the trace of a leak of a
 # real model in its "Leak trace" section: the model, the request, the answer and what leaked. Without it the check
 # fails and the pull request is closed with the rule; once the trace is in the body, the author opens it again.
-# The job reads only the pull request's metadata and file list. It never checks out or runs the pull request's code,
-# which is what makes pull_request_target safe here. A pull request whose author holds write, maintain or admin on the
-# repository is exempt. The job reads that permission from the API, since author_association says CONTRIBUTOR for an
-# organization member whose membership is private. The lookup needs only the Metadata read access every token has.
+# The job models, named Model disclosure: the pull request's "AI models" section names every AI model that helped write
+# it, in full with its version, or says none, as CONTRIBUTING.md says in "Name the AI models you used"
+# (.github/scripts/modelDisclosure.mjs). Each line holds the model, a colon, then the parts it wrote. Without it the
+# check fails and the job posts one comment that says what is missing. Each later run updates that comment, and the
+# run that finds the section filled deletes it. The pull request stays open. A pull request created before the rule
+# merged, on 24 December 2026 at 18:00:02 UTC, is skipped.
+# Neither job checks out or runs the pull request's code, which is what makes pull_request_target safe here. The job
+# trace reads the pull request's metadata and file list. The job models reads the body from the event and checks out
+# .github/scripts alone at github.sha, which on pull_request_target is the base repository's commit this workflow file
+# was read from and never the pull request's head, so the script it runs is the one its tests cover on main.
+# A pull request whose author holds write, maintain or admin on the repository is exempt. The jobs read that permission
+# from the API, since author_association says CONTRIBUTOR for an organization member whose membership is private. The
+# lookup needs only the Metadata read access every token has. The job models also exempts a GitHub App, and an author
+# whose author_association is OWNER, MEMBER or COLLABORATOR, as isMaintainer of .github/scripts/gitHub.mjs does for
+# the other workflows.
 # Since 2 December 2026 GitHub blocks pull_request_target on a public repository unless an Actions policy allows it.
 # The repository's policy "Guard proof runs on pull_request_target" (Settings, Actions, Policies) allows the event for
-# this file's path, so renaming the file needs the same path change in the policy.
+# this file's path, so renaming the file needs the same path change in the policy. The job models lives in this file
+# for that reason, and an issue gets the same check from model-disclosure.yml.
 name: Guard proof
 
 on:
@@ -36,7 +49,7 @@ jobs:
             admin|maintain|write) echo "A maintainer's pull request ($AUTHOR has $permission)."; exit 0 ;;
           esac
           files=$(gh api "repos/$GH_REPO/pulls/$NUMBER/files" --paginate -q '.[].filename')
-          if ! printf '%s\n' "$files" | grep -q '^packages/core/src/guards/'; then
+          if ! grep -q '^packages/core/src/guards/' <<< "$files"; then
             echo "No guard file changes."
             exit 0
           fi
@@ -69,3 +82,25 @@ jobs:
           gh pr close "$NUMBER" --comment "$rule"
           echo "::error::Leak trace missing: $missing"
           exit 1
+
+  models:
+    name: Model disclosure
+    if: github.event.pull_request.state == 'open'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: model-disclosure-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Require the AI models with their versions
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node .github/scripts/modelDisclosureRun.mjs

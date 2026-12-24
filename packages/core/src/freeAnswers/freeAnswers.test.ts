@@ -239,8 +239,9 @@ function docsStep(step: number, left: number): Response {
 }
 
 // The gateway of `gateway` answering the model's steps of one docs question. It counts every model call, as the
-// trace of #870 shows, so the third tool step reads 0. The deployed gateway refuses a call made with none left
-// (`refusesNone`); the gateway of #870 answers it when it continues a question it already counted.
+// trace of #870 shows, so the third tool step reads 0. With `refusesNone` it refuses a call made with none left, as
+// plan.tensorpass.app did until 21 December 2026. Without it, it answers that call when it continues a question it
+// already counted, as plan.tensorpass.app has done since its deploy of that day.
 function docsGateway(played: Played, refusesNone: boolean) {
   const proof = gateway(played);
   let step = 0;
@@ -286,8 +287,8 @@ test('a question whose tools take three steps sends the step that writes its ans
   assert.equal(played.calls.length, 6);
 });
 
-test('the deployed gateway, which counts every model call, refuses the step after the third as before, and the '
-  + 'page asks for no new proof', async () => {
+test('a gateway that refuses every call made with none left, as plan.tensorpass.app did until 21 December 2026, '
+  + 'refuses the step after the third, and the page asks for no new proof', async () => {
   const played: Played = { left: 3, calls: [] };
   const storage = mapStorage();
   const free = new FreeAnswers({ gateway: GATEWAY, siteKey: SITE_KEY, onChange: () => undefined,

@@ -1,6 +1,6 @@
 {
   "name": "@tensorpass/aiconnect-react",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "React provider, connect window, useAiChat hook and interface modules for AI Connect: side panel, popup, inline chat, full page AI mode and search bar, plus the conversation parts of @tensorpass/aiconnect-react/parts for a host's own pages.",
   "keywords": [
     "react",
@@ -53,8 +53,8 @@
     "build": "node ../../scripts/rm.mjs dist tsconfig.tsbuildinfo && tsc -b && esbuild src/styles.css src/parts.css launchers=src/modules/styles/launchers.css --bundle --outdir=dist --log-level=warning"
   },
   "dependencies": {
-    "@tensorpass/aiconnect": "0.1.26",
-    "@tensorpass/aiconnect-design": "0.1.26"
+    "@tensorpass/aiconnect": "0.1.27",
+    "@tensorpass/aiconnect-design": "0.1.27"
   },
   "peerDependencies": {
     "react": ">=19"

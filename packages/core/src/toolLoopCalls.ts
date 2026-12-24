@@ -42,8 +42,8 @@ export interface ResumedWait {
 
 // Asks the source for each call an earlier run left without a result, once per id, since a later call with the same
 // id of that answer does not run (toolLoop.ts). A call the source holds nothing for gets null, at once, and no request
-// was sent.
-export function resumeWaiting(tools: ToolSource, calls: ToolCall[], run: ConversationRun):
+// was sent. `failed` ends every wait when the turn fails, with a reason that is no Stop, so no task is cancelled.
+export function resumeWaiting(tools: ToolSource, calls: ToolCall[], run: ConversationRun, failed: AbortSignal):
   Map<string, ResumedWait | null> {
   const images = run.options.toolImages === true;
   const waits = new Map<string, ResumedWait | null>();
@@ -52,8 +52,10 @@ export function resumeWaiting(tools: ToolSource, calls: ToolCall[], run: Convers
       continue;
     }
     const decline = new AbortController();
-    const signal = eitherSignal(run.signal, decline.signal);
-    const waited = tools.resume?.(call.name, call.id, { signal, images }) ?? null;
+    const signal = eitherSignal(eitherSignal(run.signal, decline.signal), failed);
+    const { conversationId } = run.options;
+    const waited = tools.resume?.(call.name, call.id, { signal, images, ...(conversationId && { conversationId }) })
+      ?? null;
     waited?.catch(() => {});
     waits.set(call.id, waited && { waited, decline });
   }
@@ -92,7 +94,9 @@ export async function runToolCall(tools: ToolSource, call: ToolCall, run: Conver
   signal?.throwIfAborted();
   let content: string | ToolResultPart[];
   try {
-    const callOptions = { signal, images, callId: call.id, ...(approvalToken ? { approvalToken } : {}) };
+    const { conversationId } = hooks;
+    const callOptions = { signal, images, callId: call.id, ...(approvalToken ? { approvalToken } : {}),
+      ...(conversationId && { conversationId }) };
     const result = await untilStopped(resumed ?? tools.callTool(call.name, call.arguments, callOptions), signal);
     content = await untilStopped(keptResult(result, images), signal);
   } catch (error) {

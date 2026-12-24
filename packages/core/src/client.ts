@@ -8,8 +8,9 @@
 // In a browser without the wallet, the visitor can sign in on the page to OpenRouter, or to TensorPass's
 // plan when the site gave its site key (see webAccounts/webAccountSource.ts). The credential of such an
 // account lives in the site's own storage, where the site's scripts can read it. Once the wallet is installed, such
-// an account keeps answering while the wallet does not connect the site, and once both can answer, the source the
-// visitor picked last answers (`answerWith`), the wallet when the visitor picked none (`sourceState`).
+// an account keeps answering while the wallet does not connect the site, a sign in to one shows on the page while it
+// lasts, and once both can answer, the source the visitor picked last answers (`answerWith`), the wallet when the
+// visitor picked none (`sourceState`).
 // `fetch` lets the AI SDK a site already uses answer through the same connection.
 
 import type { ConnectedState, ConnectionState } from './connectionState.ts';
@@ -67,7 +68,15 @@ const NOT_CONNECTED: Record<string, string> = {
 // Which source answers once the page found the wallet (#248). A web account the site keeps answers while the wallet
 // does not connect the site, so answers never stop when a visitor installs the wallet. Once both can answer, the web
 // account answers when the visitor picked it, and the wallet otherwise; the state names the other source either way.
+// A sign in that runs shows as it does without the wallet when the visitor picked the web account, or while the
+// wallet does not connect the site. When a visitor who picked the web account cancels the sign in, that account answers
+// again, and showing the wallet alone meanwhile would read as a sign out of that account to a chat, which would start
+// again. While the wallet does not connect the site, a module that saw the sign in start sends the question that
+// waited for it (signInStarts.ts of the React package), and the wallet's state alone would hide that sign in from it.
 export function sourceState(wallet: ConnectionState, web: ConnectionState, webPicked: boolean): ConnectionState {
+  if (web.status === 'signingIn' && (webPicked || wallet.status !== 'connected')) {
+    return web;
+  }
   if (web.status !== 'connected') {
     return wallet;
   }
@@ -211,7 +220,11 @@ export class AiConnect {
 
   // Signs the visitor in to a web account in a popup, or in the page where the browser blocks popups. Call
   // it from the visitor's click. The state goes through `signingIn` to `connected`, or back to `noWallet`
-  // with the reason the sign in failed.
+  // with the reason the sign in failed. A visitor signed in already keeps that account until the new sign in
+  // stores its credential, and goes back to it when they cancel. On a page with the wallet, the wallet's state
+  // shows during the sign in once the wallet connects the site and the visitor did not pick the web account
+  // (`sourceState`). While the wallet does not connect the site, the state goes through `signingIn` too, and back to
+  // the state it left when the sign in fails or the visitor cancels it.
   signIn(account: WebAccountId): Promise<void> {
     return this.web.signIn(account);
   }

@@ -97,7 +97,7 @@ export async function decide(id: string, decision: 'approve' | 'refuse', decider
     settle(entry, 'refused');
     return;
   }
-  const result = await runShopAction(entry.visitor, entry.call, approvalTokenFor(entry.visitor, entry.call));
+  const result = await runShopAction(entry.visitor, entry.call, { token: approvalTokenFor(entry.visitor, entry.call) });
   settle(entry, 'approved', result);
 }
 

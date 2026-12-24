@@ -55,7 +55,10 @@ function providerCodeOf(detail: ProviderError | undefined): string | undefined {
 // The message OpenRouter and the plan gateway both put in `error.message`, or the start of the body, and
 // the code of `providerCodeOf`, by which the chat tells a plan without a subscription from other refusals.
 async function refusalOf(config: WebSessionConfig, response: Response): Promise<WalletRequestError> {
-  const text = (await response.text().catch(() => '')).slice(0, 4096);
+  // The whole body is parsed: a JSON refusal cut first stops parsing, and its message and code are lost.
+  // OpenRouter's content policy 403 carries the provider's whole payload in `metadata.raw`, for which its docs
+  // give no limit (https://openrouter.ai/docs/api/reference/errors-and-debugging).
+  const text = await response.text().catch(() => '');
   let message = text.slice(0, ERROR_DETAIL_LENGTH);
   let code: string | undefined;
   try {
@@ -220,7 +223,7 @@ async function streamedAnswer({ config, request, silence }: ChatCall, response: 
       throw brokenStream(config, new Error(NO_FINISH_SIGNAL), started);
     }
     start();
-    return answer.response();
+    return answer.response(request.messages);
   } catch (failure) {
     if (silence.expired && !request.signal?.aborted) {
       throw silentProvider(config, started);

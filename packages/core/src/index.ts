@@ -35,6 +35,7 @@ export {
 } from './mcpDiscovery.ts';
 export type { CatalogCardEntry, DiscoveredMcpServer, McpDiscoveryOptions } from './mcpDiscovery.ts';
 export { McpToolSource } from './mcpToolSource.ts';
+export { forgetConversationTasks } from './mcpTasks/taskRecord.ts';
 export type { McpFetch, McpToolSourceOptions } from './mcpToolSource.ts';
 export {
   BROWSER_NAMES, browserOf, visitorBrowser, walletInstallUrl, walletStore, WALLET_STORES,
@@ -46,6 +47,7 @@ export {
 export type { AndroidBrowser, WalletRoute } from './walletRoute.ts';
 export { appendAnswer } from './answerSteps.ts';
 export { isToolError, toolError } from './toolError.ts';
+export { withUniqueCallIds } from './callIds.ts';
 export { finalAnswer, runConversation } from './toolLoop.ts';
 export { TOOL_IMAGE_LIMITS, toolResultsForModel, toolResultStandIn } from './toolResults.ts';
 export type { ConversationHooks, ConversationOptions } from './toolLoop.ts';

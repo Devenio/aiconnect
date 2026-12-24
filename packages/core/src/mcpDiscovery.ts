@@ -32,6 +32,9 @@ const MAX_DOCUMENT_BYTES = MAX_DOCUMENT_CHARACTERS * 4;
 // The most cards one catalog has read, so a catalog with many entries costs a bounded number of requests.
 const MAX_CATALOG_CARDS = 8;
 
+// The schemes a card or a catalog is read over.
+const WEB_SCHEMES = ['https:', 'http:'];
+
 // An MCP server a site publishes, as its card describes it.
 export interface DiscoveredMcpServer {
   // The address of its Streamable HTTP endpoint.
@@ -181,8 +184,9 @@ async function readDocument(url: string, accept: string, { fetch, signal }: McpD
 async function serverAt(
   url: string, base: string, found: DiscoveredMcpServer['found'], options: McpDiscoveryOptions,
 ): Promise<DiscoveredMcpServer | null> {
-  const address = parsedAddress(url, base);
-  if (!address || !['https:', 'http:'].includes(address.protocol)) {
+  // A full address stands without a base, which the origin `null` of a sandboxed frame cannot be.
+  const address = parsedAddress(url, base) ?? parsedAddress(url);
+  if (!address || !WEB_SCHEMES.includes(address.protocol)) {
     return null;
   }
   const server = serverOfCard(await readDocument(address.href, SERVER_CARD_TYPE, options), options.origin);
@@ -190,7 +194,13 @@ async function serverAt(
 }
 
 async function fromCatalog(options: McpDiscoveryOptions): Promise<DiscoveredMcpServer | null> {
-  const catalogUrl = new URL(AI_CATALOG_PATH, options.origin).href;
+  // An origin that is no web address has no catalog to ask: a sandboxed frame and a `data:` page report the
+  // origin `null`, which names no host, and a file has none either.
+  const catalogAddress = parsedAddress(AI_CATALOG_PATH, options.origin);
+  if (!catalogAddress || !WEB_SCHEMES.includes(catalogAddress.protocol)) {
+    return null;
+  }
+  const catalogUrl = catalogAddress.href;
   const catalog = await readDocument(catalogUrl, `${AI_CATALOG_TYPE}, application/json`, options);
   for (const entry of cardEntriesOf(catalog).slice(0, MAX_CATALOG_CARDS)) {
     const server = 'url' in entry

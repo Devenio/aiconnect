@@ -7,13 +7,15 @@
 // the text stops reaching the page, the model's answer is cut, and the loop throws a `GuardStop`. The
 // pieces before that one already reached the page, and the visitor's browser holds the whole answer:
 // what must stay out of a visitor's reach is held back on the site's server (see `checkToolResult`). An answer
-// that reached its token limit while it wrote tool calls runs none of them and ends with `answer_interrupted`,
+// its token limit cut or the provider's filter stopped runs none of its tool calls and ends with `answer_interrupted`,
 // as does an answer that ends without any text where the visitor expects one. A tool's images reach the model
 // only with `toolImages`, drawn again and within one budget per request (toolResults.ts); without it, the model
 // reads a text stand in for each one, and so does `onToolResult`. With `approval`, each call the loop may run passes
 // the approval gate first (approval/approvalGate.ts), and the model reads the SDK's approval instructions after the
 // site's own. A call runs, and reaches the gate, only with an object as its arguments: a JSON text that holds one is
 // read once where the loop reads the answer, and a call with any other value reads a tool error (toolArguments.ts).
+// A call that comes with no id, or with an id an earlier call of the conversation used, gets an id of its own before
+// anything reads the answer, so its result, its card and its hooks name that call alone (callIds.ts).
 
 import { answerPiece } from './answerSteps.ts';
 import { DENIED, gateToolCall, memoryOf } from './approval/approvalGate.ts';
@@ -22,6 +24,7 @@ import { withApprovalInstructions } from './approval/approvalInstructions.ts';
 import { checkApprovalPolicy } from './approval/approvalPolicy.ts';
 import { readChangesData, withChangesDataArgument } from './approval/readOnlyClaim.ts';
 import type { ApprovalMemory } from './approval/approvalMemory.ts';
+import { withUniqueCallIds } from './callIds.ts';
 import { eitherSignal } from './eitherSignal.ts';
 import { GuardStop } from './guards/chatGuard.ts';
 import type { ChatGuard } from './guards/chatGuard.ts';
@@ -78,6 +81,10 @@ export interface ConversationOptions extends ConversationHooks {
   approval?: ConversationApproval;
   // A call the Auto classifier blocked that the visitor allowed anyway: the run runs it once, then asks the model.
   allowedCall?: ToolCall;
+  // An id of the conversation, the same on each page that continues it, which each call and each resume passes to the
+  // tool source (`ToolCallOptions.conversationId`). `McpToolSource` records the task of a call only for a
+  // conversation that has one, so the next page finds it; a call of no conversation reads as interrupted there.
+  conversationId?: string;
 }
 
 // The answer's text as it streams, checked with everything streamed before it in the question.
@@ -169,10 +176,11 @@ function modelTools(tools: ToolDefinition[] | undefined, approval: boolean): Too
 async function askModel(run: ConversationRun, tools?: ToolDefinition[]): Promise<ChatResponse> {
   const { options, signal, watch } = run;
   const messages = toolResultsForModel([...run.history, ...run.added], options.toolImages === true);
+  const sent = options.guard ? options.guard.forModel(messages) : messages;
   let response: ChatResponse;
   try {
     response = await options.session.chat({
-      messages: options.guard ? options.guard.forModel(messages) : messages,
+      messages: sent,
       tools: modelTools(tools, Boolean(options.approval)),
       signal,
       onText: watch ? watch.onText : options.onText,
@@ -190,7 +198,10 @@ async function askModel(run: ConversationRun, tools?: ToolDefinition[]): Promise
   if (verdict && !verdict.ok) {
     throw new GuardStop('answer', verdict.reason);
   }
-  return response;
+  // Read against the messages the request carried, which a session that wraps this one reads too: ids it already gave,
+  // as the chat's record of the run does (runRecord.ts of the React package), stay as they come.
+  const message = withUniqueCallIds(response.message, sent);
+  return message === response.message ? response : { ...response, message };
 }
 
 // An answer that stopped in its middle, which the visitor can ask again.
@@ -212,10 +223,17 @@ function toolsFailed(error: unknown): WalletRequestError {
 }
 
 // An answer that reached its token limit with tool calls was cut while it wrote them, so the arguments of the
-// last one at least are unfinished. None of its calls runs.
+// last one at least are unfinished. One the provider's filter stopped was declined, whole calls included. None of
+// their calls runs.
 function refuseCutToolCalls({ message, finishReason }: ChatResponse): void {
-  if (finishReason === 'length' && message.toolCalls?.length) {
+  if (!message.toolCalls?.length) {
+    return;
+  }
+  if (finishReason === 'length') {
     throw interrupted('The answer reached its token limit in the middle of a tool call');
+  }
+  if (finishReason === 'contentFilter') {
+    throw interrupted('The provider\'s filter stopped the answer after it asked for a tool call');
   }
 }
 
@@ -376,12 +394,20 @@ async function answerWaitingCalls(run: ConversationRun,
   catalog: (source: ToolSource) => Promise<ToolDefinition[]>): Promise<void> {
   const { tools, messages } = run.options;
   const waiting = waitingCalls(messages);
-  const resumed = tools ? resumeWaiting(tools, waiting, run) : new Map<string, null>();
-  const held = waiting.filter((call) => resumed.get(call.id));
-  run.added.push(...unheldResults(waiting.filter((call) => !resumed.get(call.id))));
-  if (tools && held.length > 0) {
-    const definitions = await untilStopped(catalog(tools), run.signal);
-    run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
+  const failed = new AbortController();
+  try {
+    const resumed = tools ? resumeWaiting(tools, waiting, run, failed.signal) : new Map<string, null>();
+    const held = waiting.filter((call) => resumed.get(call.id));
+    run.added.push(...unheldResults(waiting.filter((call) => !resumed.get(call.id))));
+    if (tools && held.length > 0) {
+      const definitions = await untilStopped(catalog(tools), run.signal);
+      run.added.push(...await answerToolCalls(run, held, { source: tools, definitions }, resumed));
+    }
+  } catch (error) {
+    // The waits already started would otherwise go on after the turn has rejected. A reason that is no `AbortError`
+    // stops them and leaves their tasks on the server, for a later run to resume (types.ts).
+    failed.abort(new Error('the turn failed before this call had its result'));
+    throw error;
   }
 }
 

@@ -17,7 +17,7 @@ npm trust github @tensorpass/aiconnect-elements --repo tensorpass/aiconnect --fi
 
 ## Version and validate
 
-1. Update the root, demo and four package versions, their internal dependency versions, the `version` of each `mcp-registry/*.server.json` record, and `package-lock.json` together. Published versions cannot be replaced. `npm run release:check` stops at a record whose version differs from the root's.
+1. Update the root, demo and four package versions, their internal dependency versions, the `@tensorpass/aiconnect` dependency in `examples/vue/package.json`, the `version` of each `mcp-registry/*.server.json` record, and `package-lock.json` together. Published versions cannot be replaced. `npm run release:check` stops at a record or a Vue example dependency whose version differs from the root's.
 2. Run `npm ci`, `npm audit --audit-level=high`, `npm run lint`, `npm run typecheck`, `npm run build`, `npm test` and `npm run release:check`.
 3. Check the packed packages in a fresh consumer, including the `aiconnect` CLI, Node imports, React and the Web Components bundles.
 4. Commit and push to `main`, and wait for CI to pass. A manual run of `publish.yml` on `main` also validates without publishing.
@@ -42,6 +42,8 @@ for f in aiconnect-elements aiconnect-loader aiconnect-callback; do
   echo "$f: $(curl -s "$url" | wc -c) bytes, $(curl -s -H 'Accept-Encoding: gzip' "$url" | wc -c) with gzip"
 done
 ```
+
+The Vue example has a lockfile of its own, which can name a version only once npm holds it. In the same change, run `npm install --package-lock-only --ignore-scripts` in `examples/vue`.
 
 When the changelog has no section for the version, that job fails and npm keeps the packages. Publish the entry, then rerun the failed job from the workflow run's page, or run the two commands above from a clone with `gh` signed in.
 

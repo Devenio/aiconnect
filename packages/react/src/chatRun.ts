@@ -118,6 +118,8 @@ export interface ChatApproval {
 
 interface QuestionRun {
   session: ProviderSession;
+  // The ids of the calls the chat shows, in every turn, which no call of the run's answers takes.
+  shownCalls: () => string[];
   // Whether the tools' images reach the model of this question.
   toolImages: boolean;
   tools?: ToolSource;
@@ -128,17 +130,19 @@ interface QuestionRun {
   writes: RunWrites;
   turn: TurnHooks;
   approval?: ChatApproval;
+  // The id of the conversation, which each call and each resume passes to the tool source.
+  conversationId?: string;
 }
 
 // The options every run of the chat gives the conversation loop, with the session and the guard through which the
 // run's record follows it. The tools' images of earlier questions count in the request as the model will read them, so
 // they give way before the visitor's attachments do.
 function conversationOf(run: QuestionRun, messages: ChatMessage[]): ConversationOptions {
-  const { session, tools, guard, toolImages, signal, writes, approval, turn, record } = run;
+  const { session, shownCalls, tools, guard, toolImages, signal, writes, approval, turn, record, conversationId } = run;
   const { onText, callShown } = turn;
   const sent = withinRequestBudget(toolResultsForModel(messages, toolImages));
   return {
-    session: recordedSession(session, record), guard: recordedGuard(guard, sent.length, record),
+    session: recordedSession(session, record, shownCalls), guard: recordedGuard(guard, sent.length, record),
     tools, toolImages, signal, onText, messages: sent,
     onToolCall: (call) => {
       record.started(call);
@@ -152,6 +156,7 @@ function conversationOf(run: QuestionRun, messages: ChatMessage[]): Conversation
       ...approval, guard, updateTurn: writes.updateTurn, callShown,
       keepBlock: (call, reason) => record.blocked(call, reason),
     }),
+    ...(conversationId && { conversationId }),
   };
 }
 
@@ -203,6 +208,8 @@ export interface SendContext {
   tools?: ToolSource;
   approval?: ChatApproval;
   transcript: RefObject<ChatMessage[]>;
+  // The turns as written last.
+  turns: RefObject<ChatTurn[]>;
   // Where the messages of each turn begin in the transcript, turn by turn, so the conversation kept for the next page
   // gives each turn its own (savedConversation.ts).
   turnStarts: RefObject<number[]>;
@@ -214,6 +221,8 @@ export interface SendContext {
   setBusy: Dispatch<SetStateAction<boolean>>;
   copy: ModuleMessages;
   failures: { client: AiConnect; messages: FailureMessages };
+  // The id of the conversation the chat keeps (useKeptConversation.ts), absent for a chat that keeps none.
+  conversationId?: string;
 }
 
 // The words of a failed answer, from its code. An account signed in on the page answers with no wallet.
@@ -353,15 +362,16 @@ function keptTurn(turn: ChatTurn, run: QuestionRun): ChatTurn {
 // stop leaves it (`keptTurn`).
 async function runAnswer(context: SendContext, answer: RunningAnswer, opening: TurnOpening,
   work: (run: QuestionRun) => Promise<void>): Promise<void> {
-  const { connection, guard, tools, approval, setFailure } = context;
+  const { connection, guard, tools, approval, setFailure, conversationId } = context;
   const { signal } = answer.controller;
   setFailure(null);
   openTurn(context, opening);
   const writes = runWrites(signal, context);
   const turn = lastTurnHooks(writes.updateTurn, guard);
   const record = new RunRecord({ write: writes.lasting.record, settle: turn.settle, unsettle: turn.unsettle });
-  const run: QuestionRun = { session: connection.session, toolImages: false, tools, guard, signal, writes, turn, record,
-    approval };
+  const shownCalls = () => context.turns.current.flatMap((shown) => shown.tools.map((activity) => activity.call.id));
+  const run: QuestionRun = { session: connection.session, shownCalls, toolImages: false, tools, guard, signal, writes,
+    turn, record, approval, ...(conversationId && { conversationId }) };
   answer.asKept = (shown) => keptTurn(shown, run);
   try {
     await work(run);
@@ -398,6 +408,7 @@ function continueLast(context: SendContext, change: (turn: ChatTurn) => ChatTurn
 export function allowCall(call: ToolCall, context: SendContext): Promise<void> {
   const allowed = (turn: ChatTurn) => withActivity({ ...turn, stopped: false, failed: false }, call, (activity) => ({
     ...activity, approval: { ...activity.approval, status: 'approved' }, allowAnyway: undefined,
+    answerBefore: turn.answer.length,
   }), context.guard.toolVisible(call.name));
   return continueLast(context, allowed, call);
 }

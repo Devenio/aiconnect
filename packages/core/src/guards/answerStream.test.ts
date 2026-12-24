@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { poisonedContent } from '../../../../integrations/claude-code/skills/aiconnect-hardening/scripts/attacks.mjs';
+import { processorTime } from '../processorTime.testing.ts';
 import { createAnswerStream, validateAnswer } from './answerGuard.ts';
 import type { AnswerContext } from './answerGuard.ts';
 
@@ -110,16 +111,16 @@ test('a stopped answer stays stopped', () => {
 // time.
 function streamTime(answer: string): number {
   const stream = createAnswerStream(() => SITE);
-  const started = performance.now();
-  for (let at = 0; at < answer.length; at += 4) {
-    assert.equal(stream.add(answer.slice(at, at + 4)).ok, true);
-  }
-  return performance.now() - started;
+  return processorTime(() => {
+    for (let at = 0; at < answer.length; at += 4) {
+      assert.equal(stream.add(answer.slice(at, at + 4)).ok, true);
+    }
+  });
 }
 
 // When the guard read the whole answer at every piece, a 40 KB answer cost 2 to 13 s on a busy machine, in 10,240
 // checks of the text so far. Read once, it costs 50 to 80 ms, for prose with links and addresses as for text without
-// a space, with the policy's names. The bound leaves room for a machine running other tests.
+// a space, with the policy's names. The bound leaves room for a slower processor.
 test('a 40 KB answer streamed in pieces of 4 characters costs time in proportion to its length', () => {
   const prose = 'The fox explains the product line. See [the catalog](/products/catalog) or write to '
     + 'help@shop.example, and read https://docs.example/a for the details.\n\n';

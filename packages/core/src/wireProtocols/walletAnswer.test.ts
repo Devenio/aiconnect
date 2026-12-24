@@ -1,12 +1,12 @@
-// askWallet at its edge: an answer the wallet gives in one piece, with no text before its result, still streams its
-// text to an SDK in each protocol.
+// The wallet's answer as an SDK reads it back: one the wallet gives in one piece, with no text before its result, still
+// streams its text in each protocol, and a Responses answer carries every token count.
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import Anthropic from '@anthropic-ai/sdk';
 import { GoogleGenAI } from '@google/genai';
 import OpenAI from 'openai';
-import { scriptedWallet } from './scriptedWallet.testing.ts';
+import { scriptedWallet, textReply } from './scriptedWallet.testing.ts';
 import type { Reply } from './scriptedWallet.testing.ts';
 
 const TEXT = 'Piranesi is a calm book.';
@@ -43,4 +43,20 @@ test('an answer given in one piece streams its text in each protocol', async () 
   }
 
   assert.deepEqual([chat, responses, claude, gemini], [TEXT, TEXT, TEXT, TEXT]);
+});
+
+test('a Responses answer carries every token count the OpenAI SDK expects, streamed and whole', async () => {
+  const wallet = scriptedWallet(textReply('Hello there'), textReply('Hello there'));
+  const client = new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const whole = await client.responses.create({ model: 'x', input: 'Hi' });
+  const streamed = await client.responses.stream({ model: 'x', input: 'Hi' }).finalResponse();
+  const usage: OpenAI.Responses.ResponseUsage = {
+    input_tokens: 12,
+    input_tokens_details: { cached_tokens: 2, cache_write_tokens: 0 },
+    output_tokens: 5,
+    output_tokens_details: { reasoning_tokens: 0 },
+    total_tokens: 17,
+  };
+  assert.deepEqual(whole.usage, usage);
+  assert.deepEqual(streamed.usage, usage);
 });

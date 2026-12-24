@@ -72,11 +72,14 @@ const BINARY_EXTENSIONS: Record<string, string> = {
 // image or PDF type of a file the browser left untyped.
 export function mediaTypeOf({ name, type }: Pick<FileFacts, 'name' | 'type'>): string {
   const extension = name.split('.').pop()?.toLowerCase() ?? '';
-  const text = TEXT_EXTENSIONS[extension];
+  // Own keys only: an extension such as `constructor` or `__proto__` names what every object inherits.
+  const text = Object.hasOwn(TEXT_EXTENSIONS, extension) ? TEXT_EXTENSIONS[extension] : undefined;
   if (text) {
     return text;
   }
-  const binary = UNTYPED.has(type) ? BINARY_EXTENSIONS[extension] : undefined;
+  const binary = UNTYPED.has(type) && Object.hasOwn(BINARY_EXTENSIONS, extension)
+    ? BINARY_EXTENSIONS[extension]
+    : undefined;
   return binary ?? type;
 }
 

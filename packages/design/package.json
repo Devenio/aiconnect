@@ -1,6 +1,6 @@
 {
   "name": "@tensorpass/aiconnect-design",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "The design tokens, the TensorPass mark, the providers' marks, key card colours and room colours shared by the AI Connect connect window, the AI Wallet browser extension, the TensorPass app and the website.",
   "keywords": [
     "design-tokens",

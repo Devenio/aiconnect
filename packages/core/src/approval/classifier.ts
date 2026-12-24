@@ -11,6 +11,7 @@ import type {
 } from '../types.ts';
 import { untilStopped } from '../untilStopped.ts';
 import { CONFIRMED_ACTIONS } from './confirmedActions.ts';
+import { checkedReadOnly } from './readOnlyClaim.ts';
 
 export interface ClassifierInput {
   // The site's own instructions to the model, without the approval instructions the SDK adds.
@@ -71,11 +72,13 @@ function callsBefore(messages: ChatMessage[], call: ToolCall): ToolCall[] {
   return [...answers.slice(0, latest).flat(), ...own.slice(0, own.findIndex((each) => each.id === call.id))];
 }
 
-// The visitor's messages and the earlier calls that were not read only, from the conversation the model reads.
+// classifierInput gathers the visitor's messages and the earlier calls that were not read only, from the conversation
+// the model reads. A tool counts as read only when the decision order lets it run with no card (checkedReadOnly), so
+// the earlier calls of a tool labelled read only whose own schema names aiconnect_changes_data stay in the input.
 export function classifierInput(
   messages: ChatMessage[], tools: ToolDefinition[], call: ToolCall, tool: ToolDefinition,
 ): ClassifierInput {
-  const readOnly = new Set(tools.filter((each) => each.annotations?.readOnlyHint === true).map((each) => each.name));
+  const readOnly = new Set(tools.filter(checkedReadOnly).map((each) => each.name));
   const system = messages.find((message) => message.role === 'system')?.content ?? '';
   const visitorMessages = messages.flatMap((message) => (
     message.role === 'user' && textOf(message.content).trim() ? [textOf(message.content)] : []

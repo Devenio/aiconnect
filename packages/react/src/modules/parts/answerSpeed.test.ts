@@ -4,16 +4,13 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../../../../core/src/processorTime.testing.ts';
 import { answerBlocks } from './answerMarkdown.ts';
 
 // The median time of reading `text`, after one reading that compiles the code.
 function readTime(text: string): number {
   answerBlocks(text, true);
-  const times = Array.from({ length: 21 }, () => {
-    const started = performance.now();
-    answerBlocks(text, true);
-    return performance.now() - started;
-  });
+  const times = Array.from({ length: 21 }, () => processorTime(() => answerBlocks(text, true)));
   return times.sort((a, b) => a - b)[10];
 }
 

@@ -66,6 +66,10 @@ assert.equal(root.private, true, 'The workspace root must never be published');
 if (process.env.GITHUB_REF?.startsWith('refs/tags/')) {
   assert.equal(process.env.GITHUB_REF, `refs/tags/v${root.version}`, 'Release tag must match package versions');
 }
+// The Vue example installs the published package outside the workspace, so its version is checked by name.
+const vueExample = await readJson('examples/vue/package.json');
+assert.equal(vueExample.dependencies['@tensorpass/aiconnect'], root.version,
+  'examples/vue: mismatched dependency @tensorpass/aiconnect');
 for (const folder of PACKAGES) {
   const manifest = await readJson(`packages/${folder}/package.json`);
   checkMetadata({ manifest, folder, version: root.version });

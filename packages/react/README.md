@@ -65,6 +65,8 @@ export function HostChat({ turns, busy, onSend, onStop }: HostChatProps) {
 }
 ```
 
+A file the visitor attaches, such as a list someone else wrote, can ask the model for a tool call, as a tool's result can, so a host that takes files and has a tool that writes data or spends money needs an approval rule for that tool ([tool approval](https://github.com/tensorpass/aiconnect#tool-approval)).
+
 ## Requirements and documentation
 
 It needs React 19 or later. Docs: https://tensorpass.app/docs. React quickstart: https://tensorpass.app/docs/quickstart/react. Next.js quickstart: https://tensorpass.app/docs/quickstart/nextjs.

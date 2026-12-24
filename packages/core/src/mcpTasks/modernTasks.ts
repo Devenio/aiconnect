@@ -16,6 +16,7 @@
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/client';
 import type { JSONRPCNotification } from '@modelcontextprotocol/client';
 import { eitherSignal } from '../eitherSignal.ts';
+import { answerLost } from '../neverAnswered.ts';
 import type { TaskChannel } from './taskChannel.ts';
 import { TaskLifetime, TaskSubscription } from './taskSubscription.ts';
 import { createdTask, isCallToolResult, stoppedByVisitor, taskEnd } from './taskShapes.ts';
@@ -95,7 +96,8 @@ export async function awaitTask(channel: TaskChannel, task: TaskState,
 
 // The `tools/call` request with a progress token of its own. Each progress notification restarts the client's 60
 // seconds, as for any call (mcpToolSource.ts), until the server answers with the result or a task. A call silent for 60
-// seconds is cancelled by closing its stream, as the revision asks, and gives null.
+// seconds is cancelled by closing its stream, as the revision asks, and gives null, and so does a call whose answer was
+// lost.
 async function sendCall(channel: TaskChannel, params: ToolCallParams,
   signal: AbortSignal | undefined): Promise<Record<string, unknown> | null> {
   const token = channel.newId();
@@ -113,7 +115,7 @@ async function sendCall(channel: TaskChannel, params: ToolCallParams,
   try {
     return await channel.request('tools/call', { ...params, _meta: meta }, { signal: stopped, onNotification: heard });
   } catch (error) {
-    if (silence.signal.aborted && !signal?.aborted) {
+    if (!signal?.aborted && (silence.signal.aborted || answerLost(error))) {
       return null;
     }
     throw error;

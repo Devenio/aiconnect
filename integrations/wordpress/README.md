@@ -1,6 +1,6 @@
 # AI Connect for WordPress
 
-A WordPress plugin that adds the AI Connect chat to a site, as the **AI Connect Chat** block and the `[aiconnect_chat]` shortcode, and serves the site's published posts and pages as an MCP server at `/wp-json/aiconnect/v1/mcp`, with the price and stock of each WooCommerce product. The chat answers on each visitor's own AI account through AI Wallet, or, for a visitor without the extension, through an account they sign in to in the chat. The guide for site owners is https://tensorpass.app/docs/quickstart/wordpress.
+A WordPress plugin that adds the AI Connect chat to a site, as the **AI Connect Chat** block and the `[aiconnect_chat]` shortcode, and serves the site's published posts and pages as an MCP server, with the price and stock of each WooCommerce product. The chat answers on each visitor's own AI account through AI Wallet, or, for a visitor without the extension, through an account they sign in to in the chat. The guide for site owners is https://tensorpass.app/docs/quickstart/wordpress.
 
 | Path | Role |
 | --- | --- |
@@ -16,6 +16,28 @@ A WordPress plugin that adds the AI Connect chat to a site, as the **AI Connect 
 | `scripts/e2e.sh`, `compose.yaml`, `e2e` | The end to end tests on WordPress and MariaDB in Docker, with the built AI Wallet and with WooCommerce. `e2e/members-only.php` is a must use plugin that stands in for a membership plugin, and `e2e/hidden-prices.php` one that stands in for a plugin that hides prices. |
 
 `aiconnect/assets` and `dist` hold build output and are ignored by Git.
+
+## Check the MCP endpoint if the chat cannot read your site
+
+Inspect the `<aiconnect-chat>` element on the page and copy its `mcp` URL. With pretty permalinks it usually ends in
+`/wp-json/aiconnect/v1/mcp`. With plain permalinks, the route is in the `rest_route` query parameter.
+
+Opening that URL in a browser sends a GET request. The endpoint returns `405 Method Not Allowed` because it accepts
+POST. To check whether the site lists its tools without signing in to an AI account, replace the example URL below
+with the full URL you copied:
+
+```bash
+curl -i 'https://example.com/index.php?rest_route=/aiconnect/v1/mcp' \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+Look for HTTP 200 with `search_posts` and `get_post` under `result.tools` in the JSON response.
+
+- If you get **HTTP 200 with HTML**, copy the full `mcp` URL and try again. With plain permalinks, omitting
+  `?rest_route=/aiconnect/v1/mcp` from the example URL can return the homepage.
+- If you get **HTTP 404**, check that AI Connect is active under **Plugins** and that the route matches the `mcp` URL.
 
 ## Build
 

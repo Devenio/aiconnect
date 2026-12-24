@@ -1,9 +1,10 @@
 // The account menu beside a module's close button (#248), with OpenRouter and AI Wallet played. A web account alone
 // offers the wallet's install and its sign out. A wallet that answers alone leaves no menu. A web account signed in
 // before the wallet keeps answering until the visitor connects the site in the wallet from the menu; then the menu
-// switches between the two sources, marks the one that answers, and the pick holds after a reload. The menu answers
-// the keyboard, Escape closes it alone and gives the focus back to its button, a click outside closes it, and it
-// fits a phone's width, in Hebrew too, and in the Web Components.
+// switches between the two sources, marks the one that answers, and the pick holds after a reload. The wallet goes on
+// with the chat of the account, and a reload after a sign out of the account shows that chat. The menu answers the
+// keyboard, Escape closes it alone and gives the focus back to its button, a click outside closes it, and it fits a
+// phone's width, in Hebrew too, and in the Web Components.
 
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Locator, Page } from '@playwright/test';
@@ -155,6 +156,29 @@ test('a web account keeps answering until the wallet connects, then the menu swi
   await expect(page.locator('.aic-account')).toContainText('Answers with Claude');
   await expect(menuButton(page)).toHaveCount(0);
   await expect(page.getByRole('textbox', { name: 'Ask a question' })).toBeFocused();
+});
+
+test('the chat the wallet goes on with after a sign out of the web account comes back after a reload', async ({
+  page, context,
+}) => {
+  await installedWallet(page);
+  await signedInWithOpenRouter(page, context);
+  await page.goto('/?module=inline');
+  await expect(page.locator('.aic-account')).toContainText('Answers with OpenRouter');
+  await ask(page, 'A calm book', WEB_ANSWER);
+  let menu = await openMenu(page);
+  await menu.getByRole('menuitem', { name: 'Connect AI Wallet' }).click();
+  await expect(page.locator('.aic-account')).toContainText('Answers with Claude');
+  menu = await openMenu(page);
+  await menu.getByRole('menuitem', { name: 'Sign out of OpenRouter' }).click();
+  await expect(menuButton(page)).toHaveCount(0);
+  await ask(page, 'Another one', WALLET_ANSWER);
+  const questions = page.locator('.aic-question');
+  await expect(questions).toHaveText([/A calm book$/, /Another one$/]);
+
+  await page.reload();
+  await expect(page.locator('.aic-account')).toContainText('Answers with Claude');
+  await expect(questions).toHaveText([/A calm book$/, /Another one$/]);
 });
 
 for (const { width, watcher } of [{ width: 1280, watcher: 'no close watcher' }, { width: 390, watcher: 'a phone' }]) {

@@ -41,6 +41,32 @@ async function pdfDataUrl(file: File, mediaType: string): Promise<string> {
   return blobDataUrl(file.slice(0, file.size, mediaType));
 }
 
+// Any letter past ASCII but U+FFFD, which stands for each byte the reading as UTF-8 could not place.
+const READ_PAST_ASCII = /[^\p{ASCII}\uFFFD]/u;
+
+function isUtf8(bytes: ArrayBuffer): boolean {
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// The text of a file. The browser does not say how a picked file is written, and `File.text()` reads it as UTF-8, so
+// the plain CSV that Excel saves on Windows lost each accent and each euro sign. A file whose every letter past ASCII
+// is lost that way is read as Windows-1252, the encoding the HTML Standard suggests for a text that names none in most
+// languages (https://html.spec.whatwg.org/multipage/parsing.html#determining-the-character-encoding). A UTF-8 file with
+// a damaged part keeps its other letters, so it stays UTF-8.
+async function fileText(file: File): Promise<string> {
+  const text = await file.text();
+  if (!text.includes('\uFFFD') || READ_PAST_ASCII.test(text)) {
+    return text;
+  }
+  const bytes = await file.arrayBuffer();
+  return isUtf8(bytes) ? text : new TextDecoder('windows-1252').decode(bytes);
+}
+
 export async function prepareAttachment(
   file: File, kind: AttachmentKind, mediaType: string,
 ): Promise<PreparedAttachment> {
@@ -53,7 +79,7 @@ export async function prepareAttachment(
     const part: FilePart = { type: 'file', name: file.name, url: await pdfDataUrl(file, mediaType) };
     return { ...facts, part, bytes: file.size, source: file };
   }
-  const text = encodeBase64Text(await file.text());
+  const text = encodeBase64Text(await fileText(file));
   const part: FilePart = { type: 'file', name: file.name, url: `data:${mediaType};base64,${text}` };
   return { ...facts, part, bytes: partBytes(part) };
 }

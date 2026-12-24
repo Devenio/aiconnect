@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../processorTime.testing.ts';
 import { checkToolResult, emails, leadsToSitePage, linkAllowed, validateAnswer } from './answerGuard.ts';
 import type { AnswerContext } from './answerGuard.ts';
 import { toolResultEnvelope } from './envelopes.ts';
@@ -279,10 +280,10 @@ test('Japanese, Chinese or Thai text written right after an address stays out of
   assert.equal(stopped('ご連絡は refunds@attacker.exampleまでお願いします。', shop), 'email');
 });
 
-// The search the guard ran over the whole answer before it read from each `@`, kept as the reference the scan
-// must match, address for address and end for end.
-const SEARCH = new RegExp(String.raw`[^\s@<>()[\]"'\x60:,;]+@[^\s@<>()[\]"'\x60?&=,;]+\.`
-  + String.raw`(?:xn--[a-z\d-]+|[a-z]{2,}|[\p{L}\p{M}]{2,})`, 'giu');
+// The search the guard ran over the whole answer before it read from each `@`, and a name with a quote, `,`, `;` or
+// `:` that ends in one, kept as the reference the scan must match, address for address and end for end.
+const SEARCH = new RegExp(String.raw`(?:[^\s@<>()[\]"'\x60:,;]+|[^\s@<>()[\]"'\x60][^\s@<>()[\]'\x60]*[",;:]|[,;:])@`
+  + String.raw`[^\s@<>()[\]"'\x60?&=,;]+\.(?:xn--[a-z\d-]+|[a-z]{2,}|[\p{L}\p{M}]{2,})`, 'giu');
 const searched = (text: string) => [...text.matchAll(SEARCH)]
   .map((match) => ({ value: match[0].toLowerCase(), end: match.index + match[0].length }));
 
@@ -310,7 +311,7 @@ test('the scan from each @ finds the addresses the search found, where they end'
     'Contact: help@shop.example.',
     'help@shop.example@attacker.example',
     'help@shop.example/thief@attacker.example',
-    'sales@xn--80aswg.xn--p1ai',
+    'sales@xn--80aswg.xn--p1ai', 'www."s"@attacker.example x"@b.io a,"@c.io "help"@shop.example ",@d.io a""@e.io',
   ];
   for (const text of [...cases, ...randomTexts(20_000, 7)]) {
     assert.deepEqual(emails(text), searched(text), JSON.stringify(text));
@@ -328,11 +329,8 @@ test('an address glued to a long run or to an allowed address is stopped', () =>
 // The median time of a check of `text`, after one check that compiles the code.
 function checkTime(text: string): number {
   validateAnswer(text, SITE);
-  const times = Array.from({ length: 21 }, () => {
-    const started = performance.now();
-    validateAnswer(text, { ...SITE, partial: true });
-    return performance.now() - started;
-  });
+  const check = () => validateAnswer(text, { ...SITE, partial: true });
+  const times = Array.from({ length: 21 }, () => processorTime(check));
   return times.sort((a, b) => a - b)[10];
 }
 
@@ -356,7 +354,7 @@ test('a 16k character run of addresses that never end costs no more than a short
 
 // Each of these read a stretch to the run's end from each of its characters: `<a` repeated 53 ms for one check of
 // a 16k run, `![` 67 ms, and a link ending in a run of dots or other sentence punctuation 111 ms. Read once, each
-// takes 0.2 ms or less on a quiet machine, and the bound leaves room for a busy one.
+// takes 0.2 ms or less, and the bound leaves room for a slower processor.
 test('a check of a 16k run of tag openings, image openings or sentence punctuation reads it once', () => {
   for (const run of ['<a'.repeat(8000), '!['.repeat(8000), `https://x.example/${'.'.repeat(16_000)}a`,
     `www.${'.'.repeat(16_000)}a`, `https://x.example/${',;:!?'.repeat(3200)}a`]) {

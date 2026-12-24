@@ -5,7 +5,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import type { ChatMessage } from '@tensorpass/aiconnect';
+import type { ChatMessage, WebAccountId } from '@tensorpass/aiconnect';
 import type { PreparedAttachment } from '@tensorpass/aiconnect/attachments';
 import {
   belongsTo, claimConversation, conversationKey, forgetSaved, keepOpen, keptConversation,
@@ -318,18 +318,24 @@ test('each turn keeps the messages from where it began, none for one stopped, fa
   assert.deepEqual(fitted.exchanges, [denied, exchange('Kept?', 'Yes.')]);
 });
 
+// Who answers a page: `account` signed in under `signInId`, the wallet for null, or the free answers with `free`.
+const answerer = (account: WebAccountId | null, signInId: string | null = null, free = false) => (
+  { account, signInId, free });
+
 test('a conversation goes on with the account that answered it, and an empty one with any account', () => {
   const conversation: SavedConversation = {
     turns: [turn('Which book?', 'Try Piranesi.')], exchanges: [exchange('Which book?', 'Try Piranesi.')], open: true,
     account: 'openrouter',
   };
-  assert.equal(belongsTo(conversation, 'openrouter'), true);
-  assert.equal(belongsTo(conversation, 'tensorpass'), false);
-  assert.equal(belongsTo(conversation, null), false, 'the wallet');
-  assert.equal(belongsTo({ ...conversation, account: null }, null), true);
-  assert.equal(belongsTo({ turns: [], exchanges: [], open: true, account: 'openrouter' }, 'tensorpass'), true);
-  assert.equal(belongsTo(conversation, 'openrouter', true), false, 'an account\'s never goes on with the free answers');
-  assert.equal(belongsTo({ ...conversation, account: 'tensorpass', free: true }, 'tensorpass'), false,
+  assert.equal(belongsTo(conversation, answerer('openrouter')), true);
+  assert.equal(belongsTo(conversation, answerer('tensorpass')), false);
+  assert.equal(belongsTo(conversation, answerer(null)), false, 'the wallet');
+  assert.equal(belongsTo({ ...conversation, account: null }, answerer(null)), true);
+  assert.equal(belongsTo({ turns: [], exchanges: [], open: true, account: 'openrouter' }, answerer('tensorpass')),
+    true);
+  assert.equal(belongsTo(conversation, answerer('openrouter', null, true)), false,
+    'an account\'s never goes on with the free answers');
+  assert.equal(belongsTo({ ...conversation, account: 'tensorpass', free: true }, answerer('tensorpass')), false,
     'the free answers\' is not the TensorPass account\'s');
 });
 

@@ -3,7 +3,7 @@
   "name": "io.github.tensorpass/tensorpass-account",
   "title": "TensorPass account",
   "description": "Manage the AI Connect site keys and domain proofs of a TensorPass account after an OAuth sign in.",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "websiteUrl": "https://tensorpass.app/docs/quickstart/site-key#from-a-coding-agent",
   "repository": {
     "url": "https://github.com/tensorpass/aiconnect",

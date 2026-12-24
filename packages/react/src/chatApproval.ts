@@ -15,7 +15,8 @@ export interface ToolApproval {
   status: ApprovalStatus;
   // The classifier's reason, for a blocked call.
   reason?: string;
-  // The tool's title, as its MCP server gives it.
+  // The tool's title, as its MCP server gives it, and none for a title that is empty or holds only spaces, so the card
+  // names the tool.
   title?: string;
   // Whether the card offers to approve the tool for the rest of the conversation, which a site's `ask` rule forbids.
   offersKind?: boolean;
@@ -34,13 +35,15 @@ export interface ToolApproval {
 
 export type UpdateTurn = (change: (turn: ChatTurn) => ChatTurn) => void;
 
-// The turn with the call's activity changed, or added at the end of its tools when the turn has none for it yet.
+// The turn with the call's activity changed, or added at the end of its tools when the turn has none for it yet. The
+// activity of a call is the one with its id: each call of an answer gets an id that no other call of the conversation
+// and no call the chat shows holds (runRecord.ts), so a call never takes the activity of another.
 export function withActivity(turn: ChatTurn, call: ToolCall, change: (activity: ToolActivity) => ToolActivity,
   visible: boolean): ChatTurn {
   const known = turn.tools.some((activity) => activity.call.id === call.id);
   const tools = known
     ? turn.tools.map((activity) => (activity.call.id === call.id ? change(activity) : activity))
-    : [...turn.tools, change({ call, result: null, visible })];
+    : [...turn.tools, change({ call, result: null, visible, answerBefore: turn.answer.length })];
   return { ...turn, tools };
 }
 
@@ -57,12 +60,19 @@ export interface RunApprovalOptions {
   keepBlock: (call: ToolCall, reason: string) => void;
 }
 
+// The title a card shows for the tool. A title that is empty or holds only spaces names no action, so the card names
+// the tool as it does a tool with no title.
+const titleOf = ({ title }: ToolDefinition): string | undefined => (title?.trim() ? title : undefined);
+
+// The card of a call that waits for the visitor, which draws the call its `decide` settles.
 function pendingCard(request: ApprovalRequest, decide: (answer: ApprovalAnswer) => void) {
   const { step = 'approve', factor } = request;
   return (activity: ToolActivity): ToolActivity => ({
     ...activity,
+    call: request.call,
     approval: {
-      status: 'pending', title: request.tool.title, offersKind: request.reason === 'mode', fellBack: request.fellBack,
+      status: 'pending', title: titleOf(request.tool), offersKind: request.reason === 'mode',
+      fellBack: request.fellBack,
       ...(step === 'verify' ? { step, factor } : {}),
       ...(request.reason === 'readOnlyClaim' ? { readOnlyClaim: true } : {}),
     },
@@ -129,7 +139,9 @@ export function runApproval({ setting, memory, guard, updateTurn, allowAnyway, c
       }
       updateTurn((turn) => withActivity(turn, call, (activity) => ({
         ...activity,
-        approval: { ...settledFrom(activity.approval), status, reason, title: tool.title, ...(ticket && { ticket }) },
+        approval: {
+          ...settledFrom(activity.approval), status, reason, title: titleOf(tool), ...(ticket && { ticket }),
+        },
         decide: undefined,
         allowAnyway: status === 'blocked' ? () => allowAnyway(call) : undefined,
       }), guard.toolVisible(call.name)));

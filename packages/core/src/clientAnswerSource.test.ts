@@ -81,10 +81,13 @@ test('the rule: the web account answers until the wallet connects the site, then
   const asking: ConnectionState[] = [
     { status: 'disconnected' }, { status: 'connecting' }, { status: 'error', message: 'x' },
   ];
+  const signingIn: ConnectionState = { status: 'signingIn', account: 'openrouter' };
   for (const wallet of asking) {
     assert.equal(sourceState(wallet, WEB, false), WEB);
+    assert.equal(sourceState(wallet, signingIn, false), signingIn);
     assert.equal(sourceState(wallet, { status: 'noWallet' }, false), wallet);
   }
+  assert.equal(sourceState(WALLET, signingIn, false), WALLET);
   assert.equal(answering(sourceState(WALLET, WEB, false)), 'Claude (or openrouter)');
   assert.equal(answering(sourceState(WALLET, WEB, true)), 'openrouter (or wallet)');
   assert.equal(sourceState(WALLET, { status: 'noWallet' }, true), WALLET);
@@ -149,6 +152,25 @@ test('a wallet that disconnects the site hands the answers back to the web accou
     assert.equal(answering(client.state), 'Claude (or openrouter)');
     assert.equal(stored.has(WEB_CHOICE_KEY), false);
   });
+
+test('a sign in that runs while the visitor picked the web account shows on the page, and cancelling it gives the '
+  + 'answers back to that account', async () => {
+  const stored = new Map([[WEB_ACCOUNT_KEY, SIGNED_IN], [WEB_CHOICE_KEY, 'web']]);
+  pageWithWallet(stored, CLAUDE);
+  Object.assign(window, { open: () => ({ close: () => undefined, closed: false, location: { href: '' } }) });
+  const client = new AiConnect();
+  assert.equal(answering(await settled(client)), 'openrouter (or wallet)');
+  void client.signIn('openrouter');
+  assert.equal(answering(client.state), 'signingIn');
+  client.cancelSignIn();
+  assert.equal(answering(client.state), 'openrouter (or wallet)');
+
+  client.answerWith('wallet');
+  void client.signIn('openrouter');
+  assert.equal(answering(client.state), 'Claude', 'the wallet the visitor picked answers during the sign in');
+  client.cancelSignIn();
+  assert.equal(answering(client.state), 'Claude (or openrouter)');
+});
 
 test('without a web account signed in, picking it changes nothing', async () => {
   const stored = new Map<string, string>();

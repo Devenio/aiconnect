@@ -18,12 +18,12 @@ import type {
 } from '../types.ts';
 import { toolError } from '../toolError.ts';
 import { toolResultText } from '../toolResults.ts';
-import type { WalletRequestError } from '../walletProvider.ts';
+import { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
   EMPTY_PARAMETERS, declaredToolChoice, errorType, filePart, invalidField, objectField, objectList, optionalText,
-  refuseUnlistedFields, toolNameOf, toolResultContent, unsupported, userContent,
+  refuseUnlistedFields, requiredObject, toolNameOf, toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
 import type { AnswerContext, RequestFields, WireProtocol, WireRequest } from './wireProtocol.ts';
 
@@ -79,13 +79,17 @@ const HONOURED = new Set([
   'stop_sequences', 'stream',
 ]);
 
-// The model is the one the visitor picked for the site in the wallet. The next fields tag, bill, cache or place the
-// request on Anthropic's side. `thinking` gives the model a budget of tokens to think, and `top_k` narrows its
+// The model is the one the visitor picked for the site in the wallet. The next fields tag, bill, cache, place or speed
+// up the request on Anthropic's side. `thinking` gives the model a budget of tokens to think, and `top_k` narrows its
 // sampling: the model answers on the thinking effort the visitor set in the wallet and on its account's defaults, and
-// its answer holds no thinking blocks.
+// its answer holds no thinking blocks. `thread` asks Anthropic to keep the conversation (see `readThread`).
 const IGNORED = new Set([
-  'model', 'metadata', 'service_tier', 'cache_control', 'inference_geo', 'thinking', 'top_k',
+  'model', 'metadata', 'service_tier', 'cache_control', 'inference_geo', 'speed', 'thinking', 'top_k', 'thread',
 ]);
+
+// The refusal of a request that continues a thread. AiConnect.fetch writes an error from its message and its status
+// (walletFetch.ts), so the error body tells this one by its message.
+const THREAD_NOT_FOUND = 'AI Wallet keeps no thread: send the whole conversation again';
 
 const FIELDS: RequestFields = { honoured: HONOURED, ignored: IGNORED };
 
@@ -151,6 +155,26 @@ function partOf(block: WireBlock): ContentPart {
   throw unsupported(`${block.type} content`);
 }
 
+// A search result: the passages a search found, with their title and their source. The chat format has no part for
+// it, so it reads as one JSON document, as McpToolSource writes a block it has no part for (mcpToolResult.ts), and
+// the model reads where each passage comes from. Its `citations` setting is left out, as a document block's is.
+function searchResultPart(block: WireBlock): ContentPart {
+  const passages = blocksOf(block.content, 'search_result.content').map((passage) => {
+    if (passage.type !== 'text') {
+      throw unsupported(`${passage.type} content inside a search result`);
+    }
+    return optionalText(passage.text, 'search_result.content.text') ?? '';
+  });
+  const title = optionalText(block.title, 'search_result.title');
+  const source = optionalText((block as { source?: unknown }).source, 'search_result.source');
+  return { type: 'text', text: JSON.stringify({ type: 'search_result', title, source, content: passages.join('\n') }) };
+}
+
+// A block of a user turn or of a tool result, where Anthropic takes a search result as well.
+function userPartOf(block: WireBlock): ContentPart {
+  return block.type === 'search_result' ? searchResultPart(block) : partOf(block);
+}
+
 // A failed tool's result, with the tool error's prefix before its text and its images after.
 function failedResult(result: string | ToolResultPart[]): string | ToolResultPart[] {
   if (typeof result === 'string') {
@@ -163,12 +187,12 @@ function failedResult(result: string | ToolResultPart[]): string | ToolResultPar
 function readUser(blocks: WireBlock[], names: Map<string, string>): ChatMessage[] {
   const results = blocks.filter((block) => block.type === 'tool_result').map((block): ChatMessage => {
     const toolCallId = block.tool_use_id ?? '';
-    const result = toolResultContent(blocksOf(block.content).map(partOf));
+    const result = toolResultContent(blocksOf(block.content).map(userPartOf));
     // A result the SDK marks as an error reads as the conversation loop writes a failed tool's.
     const content = block.is_error ? failedResult(result) : result;
     return { role: 'tool', toolCallId, name: toolNameOf(names, toolCallId), content };
   });
-  const parts = blocks.filter((block) => block.type !== 'tool_result').map(partOf);
+  const parts = blocks.filter((block) => block.type !== 'tool_result').map(userPartOf);
   return parts.length ? [...results, { role: 'user', content: userContent(parts) }] : results;
 }
 
@@ -246,7 +270,11 @@ function readToolChoice(choice: MessagesBody['tool_choice']): ToolChoice | undef
 }
 
 // Anthropic takes one output format, an answer in JSON that follows a schema, and answers 400 to any other type.
-function readFormat(format: OutputFormat | null | undefined): ResponseFormat | undefined {
+function readFormat(body: MessagesBody): ResponseFormat | undefined {
+  const outputConfig = objectField(body.output_config, 'output_config');
+  const beta = outputConfig?.format === undefined || outputConfig.format === null;
+  const field = beta ? 'output_format' : 'output_config.format';
+  const format = objectField(beta ? body.output_format : outputConfig.format, field);
   if (!format) {
     return undefined;
   }
@@ -256,19 +284,31 @@ function readFormat(format: OutputFormat | null | undefined): ResponseFormat | u
   if (format.type !== 'json_schema') {
     throw unsupported(`the ${format.type} output format`);
   }
-  return { type: 'json', schema: format.schema };
+  return { type: 'json', schema: requiredObject(format.schema, `${field}.schema`) };
+}
+
+// The Anthropic SDK's toolRunner keeps the conversation in a thread: its first request creates one, and the next ones
+// continue it with only the new messages. A request that creates a thread still holds the whole conversation, so
+// it is read as it is. The wallet keeps no thread, so a request that continues one gets the answer Anthropic gives for
+// a thread it lost, a 404 whose `error_code` is `thread_not_found`, and the SDK sends the whole conversation again.
+function readThread(value: { type?: unknown } | null | undefined): void {
+  const thread = objectField(value, 'thread');
+  const type = optionalText(thread?.type, 'thread.type');
+  if (type === 'continue') {
+    throw new WalletRequestError(THREAD_NOT_FOUND, 404);
+  }
+  if (thread && type !== 'create') {
+    throw unsupported(`a thread of type ${type ?? 'none'}`);
+  }
 }
 
 function read(raw: Record<string, unknown>): WireRequest {
   refuseUnlistedFields(raw, FIELDS);
+  readThread(raw.thread as { type?: unknown } | null | undefined);
   const body = raw as MessagesBody;
   const messages = readMessages(body);
   const tools = readTools(body.tools);
   const toolChoice = objectField(body.tool_choice, 'tool_choice');
-  const outputConfig = objectField(body.output_config, 'output_config');
-  const format = outputConfig?.format === undefined || outputConfig.format === null
-    ? objectField(body.output_format, 'output_format')
-    : objectField(outputConfig.format, 'output_config.format');
   return {
     request: {
       messages,
@@ -281,7 +321,7 @@ function read(raw: Record<string, unknown>): WireRequest {
         toolChoice: declaredToolChoice(tools, readToolChoice(toolChoice)),
         // Anthropic asks for at most one tool use through the tool choice.
         parallelToolCalls: toolChoice?.disable_parallel_tool_use ? false : undefined,
-        responseFormat: readFormat(format),
+        responseFormat: readFormat(body),
       },
     },
     stream: body.stream === true,
@@ -371,6 +411,9 @@ const ANTHROPIC_ERROR_TYPES: Record<number, string> = {
 
 function errorBody(error: WalletRequestError) {
   const type = ANTHROPIC_ERROR_TYPES[error.status] ?? errorType(error.status);
+  if (error.message === THREAD_NOT_FOUND) {
+    return { type: 'error', error: { type, message: error.message, details: { error_code: 'thread_not_found' } } };
+  }
   return { type: 'error', error: { type, message: error.message } };
 }
 

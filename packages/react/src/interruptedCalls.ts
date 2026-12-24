@@ -34,26 +34,32 @@ export function waitingCalls(messages: ChatMessage[]): ToolCall[] {
   return (answer.toolCalls ?? []).filter((call) => !answered.has(call.id));
 }
 
+// The results that follow the message at `index` of `messages`, up to the next message that is not a tool result.
+function resultsAfter(messages: ChatMessage[], index: number): ChatMessage[] {
+  const end = messages.findIndex((message, at) => at > index && message.role !== 'tool');
+  return messages.slice(index + 1, end === -1 ? messages.length : end);
+}
+
 // The messages with an interrupted result after the results of each answer whose calls lack one, except the waiting
 // calls of the last answer when `leavesWaiting` says so. The results of an answer follow it, so each missing one joins
-// them before the next message that is not a tool result.
+// them before the next message that is not a tool result. Each answer's calls are matched with its own results alone:
+// in a conversation 0.1.26 kept, two answers of one question could both name their call `call_0`, and the result of
+// the first answer's call stood for the second one's, which then had none.
 export function withInterruptedResults(messages: ChatMessage[], leavesWaiting = false): ChatMessage[] {
-  const answered = answeredIds(messages);
-  for (const call of leavesWaiting ? waitingCalls(messages) : []) {
-    answered.add(call.id);
-  }
+  const last = messages.findLastIndex((message) => message.role !== 'tool');
   const completed: ChatMessage[] = [];
   let missing: ChatMessage[] = [];
-  for (const message of messages) {
+  messages.forEach((message, index) => {
     if (message.role !== 'tool') {
       completed.push(...missing);
       missing = [];
     }
     completed.push(message);
-    if (message.role === 'assistant') {
+    if (message.role === 'assistant' && !(leavesWaiting && index === last)) {
+      const answered = answeredIds(resultsAfter(messages, index));
       missing = (message.toolCalls ?? []).filter((call) => !answered.has(call.id)).map(interruptedResult);
     }
-  }
+  });
   completed.push(...missing);
   return completed.length === messages.length ? messages : completed;
 }

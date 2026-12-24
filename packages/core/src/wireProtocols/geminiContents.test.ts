@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../processorTime.testing.ts';
 import { WalletRequestError } from '../walletProvider.ts';
 import { geminiContents } from './geminiContents.ts';
 
@@ -152,6 +153,85 @@ test('an enum answer is refused with a 400, since the model would answer in free
   assert.equal(read('text/plain'), undefined);
 });
 
+// A function's parameters whose property `a` holds `value`, and an answer's schema whose property `a` holds it.
+const withProperty = (value: unknown) => ({ type: 'OBJECT', properties: { query: { type: 'STRING' }, a: value } });
+const toolRead = (parameters: unknown) => geminiContents.read({
+  contents: QUESTION, tools: [{ functionDeclarations: [{ name: 'search', parameters }] }],
+}, URL_GENERATE);
+const answerRead = (responseSchema: unknown) => geminiContents.read({
+  contents: QUESTION, generationConfig: { responseMimeType: 'application/json', responseSchema },
+}, URL_GENERATE);
+
+for (const value of ['string', '', 7, 0, true, false, []]) {
+  test(`a property whose schema is ${JSON.stringify(value)} is refused with a 400 that names it`, () => {
+    assert.throws(() => toolRead(withProperty(value)), {
+      name: 'WalletRequestError', status: 400,
+      message: 'The field tools.functionDeclarations.parameters.properties.a of the request is not an object',
+    });
+    assert.throws(() => answerRead(withProperty(value)), {
+      name: 'WalletRequestError', status: 400,
+      message: 'The field generationConfig.responseSchema.properties.a of the request is not an object',
+    });
+  });
+}
+
+test('a property whose schema is null is read as one with no constraint, as Google takes it', () => {
+  const schema = { type: 'object', properties: { query: { type: 'string' }, a: {} } };
+  assert.deepEqual(toolRead(withProperty(null)).request.tools?.[0].inputSchema, schema);
+  assert.deepEqual(answerRead(withProperty(null)).request.options?.responseFormat, { type: 'json', schema });
+});
+
+test('a schema that is not an object is refused wherever a schema goes, at the path it holds', () => {
+  const refused = (read: () => unknown, field: string) => assert.throws(read, {
+    status: 400, message: `The field ${field} of the request is not an object`,
+  });
+  const parameters = 'tools.functionDeclarations.parameters';
+  refused(() => toolRead('string'), parameters);
+  refused(() => toolRead(7), parameters);
+  refused(() => toolRead({ type: 'OBJECT', properties: 'string' }), `${parameters}.properties`);
+  refused(() => toolRead({ type: 'OBJECT', properties: { tags: { type: 'ARRAY', items: 'string' } } }),
+    `${parameters}.properties.tags.items`);
+  refused(() => toolRead({ type: 'OBJECT', properties: { tag: { anyOf: [{ type: 'STRING' }, null] } } }),
+    `${parameters}.properties.tag.anyOf.1`);
+  refused(() => answerRead([]), 'generationConfig.responseSchema');
+  for (const value of [0, '', false]) {
+    refused(() => toolRead(value), parameters);
+    refused(() => toolRead({ type: 'OBJECT', properties: value }), `${parameters}.properties`);
+    refused(() => toolRead(withProperty({ type: 'ARRAY', items: value })), `${parameters}.properties.a.items`);
+    refused(() => answerRead(value), 'generationConfig.responseSchema');
+  }
+});
+
+test('a schema left out or null is still read as none, and a well formed one is unchanged by the check', () => {
+  assert.deepEqual(toolRead(null).request.tools?.[0].inputSchema, { type: 'object', properties: {} });
+  assert.deepEqual(toolRead(undefined).request.tools?.[0].inputSchema, { type: 'object', properties: {} });
+  assert.deepEqual(answerRead(null).request.options?.responseFormat,
+    answerRead(undefined).request.options?.responseFormat);
+  const nested = {
+    type: 'OBJECT',
+    properties: { tags: { type: 'ARRAY', items: { type: 'STRING' } }, tag: { anyOf: [{ type: 'STRING' }] } },
+  };
+  assert.deepEqual(toolRead(nested).request.tools?.[0].inputSchema, {
+    type: 'object',
+    properties: { tags: { type: 'array', items: { type: 'string' } }, tag: { anyOf: [{ type: 'string' }] } },
+  });
+});
+
+test('a tuple keeps its items as a list of schemas, and an entry that is not an object is refused', () => {
+  const tuple = (...items: unknown[]) => withProperty({ type: 'ARRAY', items });
+  const properties = {
+    query: { type: 'string' }, a: { type: 'array', items: [{ type: 'string' }, { type: 'number' }] },
+  };
+  const sent = tuple({ type: 'STRING' }, { type: 'NUMBER' });
+  assert.deepEqual(toolRead(sent).request.tools?.[0].inputSchema, { type: 'object', properties });
+  assert.deepEqual(answerRead(sent).request.options?.responseFormat,
+    { type: 'json', schema: { type: 'object', properties } });
+  assert.throws(() => toolRead(tuple({ type: 'STRING' }, null)), {
+    status: 400,
+    message: 'The field tools.functionDeclarations.parameters.properties.a.items.1 of the request is not an object',
+  });
+});
+
 test('a cache stored by Google is refused, since the model would answer without its contents', () => {
   const cached = { contents: QUESTION, cachedContent: 'cachedContents/abc' };
   assert.throws(() => geminiContents.read(cached, URL_GENERATE), {
@@ -230,6 +310,20 @@ test('an image or audio answer is refused with a 400, since the wallet answers i
   const generationConfig = { responseModalities: ['TEXT'] };
   const read = geminiContents.read({ contents: QUESTION, generationConfig }, URL_GENERATE).request;
   assert.deepEqual(read.messages, [{ role: 'user', content: 'Find me a book' }]);
+});
+
+test('response modalities that are not a list of texts are refused with a 400 that names the field', () => {
+  for (const responseModalities of ['TEXT', { 0: 'TEXT' }, [1], ['TEXT', null]]) {
+    const generationConfig = { responseModalities };
+    assert.throws(() => geminiContents.read({ contents: QUESTION, generationConfig }, URL_GENERATE), {
+      status: 400,
+      message: 'The field generationConfig.responseModalities of the request is not a list of texts',
+    });
+  }
+  for (const responseModalities of [null, undefined]) {
+    const generationConfig = { responseModalities };
+    assert.doesNotThrow(() => geminiContents.read({ contents: QUESTION, generationConfig }, URL_GENERATE));
+  }
 });
 
 test('an error has Google\'s shape and status, and a stream reports it as an event of the same shape', () => {
@@ -339,6 +433,38 @@ test('pieces join by their call id only, so two parallel calls of one name keep 
   assert.throws(() => read(), { status: 400, message: 'A function response answers search, which no open call made' });
 });
 
+// The second call got `call_2`, the id the app gave the first, so the first call's second piece read as the second
+// call's result, and that call's own result was refused.
+test('a call without an id takes none the app gave another call, before it or after it', () => {
+  const call = (name: string, id?: string) => ({ functionCall: { id, name, args: {} } });
+  const answer = (name: string, response: object, id?: string) => ({ functionResponse: { id, name, response } });
+  const read = (...contents: object[]) => geminiContents.read(
+    { contents: [...QUESTION, ...contents] }, URL_GENERATE,
+  ).request.messages.filter(({ role }) => role === 'tool');
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('search', 'call_2'), call('stock')] },
+    { role: 'user', parts: [
+      answer('search', { title: 'Emma' }, 'call_2'), answer('search', { title: 'Persuasion' }, 'call_2'),
+      answer('stock', { count: 7 }),
+    ] },
+  ), [
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Emma"}\n{"title":"Persuasion"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+  ]);
+  // The id comes later: in the same answer, then in a later one.
+  assert.deepEqual(read(
+    { role: 'model', parts: [call('stock'), call('search', 'call_1')] },
+    { role: 'user', parts: [answer('search', { title: 'Emma' }, 'call_1'), answer('stock', { count: 7 })] },
+    { role: 'model', parts: [call('stock'), call('search', 'call_2')] },
+    { role: 'user', parts: [answer('stock', { count: 3 }), answer('search', { title: 'Dune' }, 'call_2')] },
+  ), [
+    { role: 'tool', toolCallId: 'call_1', name: 'search', content: '{"title":"Emma"}' },
+    { role: 'tool', toolCallId: 'call_3', name: 'stock', content: '{"count":7}' },
+    { role: 'tool', toolCallId: 'call_5', name: 'stock', content: '{"count":3}' },
+    { role: 'tool', toolCallId: 'call_2', name: 'search', content: '{"title":"Dune"}' },
+  ]);
+});
+
 test('a file part whose type, data, name or address is not a text is refused with a 400 that names the field', () => {
   const read = (part: Record<string, unknown>) => geminiContents.read(
     { contents: [{ role: 'user', parts: [{ text: 'What is on this page?' }, part] }] }, URL_GENERATE,
@@ -386,9 +512,7 @@ test('a calling mode Gemini does not know is refused with a 400 that names it, w
 function fastestRead(contents: unknown[]): number {
   let fastest = Infinity;
   for (let run = 0; run < 5; run += 1) {
-    const started = performance.now();
-    geminiContents.read({ contents }, URL_GENERATE);
-    fastest = Math.min(fastest, performance.now() - started);
+    fastest = Math.min(fastest, processorTime(() => geminiContents.read({ contents }, URL_GENERATE)));
   }
   return fastest;
 }

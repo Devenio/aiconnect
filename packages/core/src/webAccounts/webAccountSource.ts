@@ -6,10 +6,15 @@
 // a site key, TensorPass's free answers (freeAnswers/freeAnswers.ts). It keeps the visitor's pick between the signed in
 // account and the wallet too, which the client reads once both can answer (client.ts). A connected
 // account whose provider says what its model reads, OpenRouter, is asked once, and the state carries the answer
-// from then on, so the page sends images and PDFs only to a model that reads them.
+// from then on, so the page sends images and PDFs only to a model that reads them. The connected state names the sign
+// in too (`signInId`, webAccountStore.ts), which tells a new sign in to the same account from the one before. Its chat
+// session reads the credential of that sign in alone (`heldBy`). Once the visitor signed out, or another sign in
+// replaced that one, the session sends no request, so a run still going on the conversation of the sign in that ended
+// sends the next account none of it.
 
 import type { ActiveWebKey, ConnectionState, WebSignInFailure } from '../connectionState.ts';
 import type { ProviderSession, ReadableParts } from '../types.ts';
+import { WalletRequestError } from '../walletProvider.ts';
 import { FreeAnswers } from '../freeAnswers/freeAnswers.ts';
 import { challengeFor, randomToken } from './pkce.ts';
 import type { HttpFetch } from './openAiCompatibleSession.ts';
@@ -22,7 +27,7 @@ import type { PendingSignIn, SignInResult } from './signInWindow.ts';
 import { PLAN_GATEWAY, tensorPassAccount } from './tensorPassAccount.ts';
 import type { PlanLevel } from './tensorPassAccount.ts';
 import type { PlanAccess } from './tensorPassPlan.ts';
-import type { WebAccount } from './webAccount.ts';
+import type { CredentialStore, WebAccount } from './webAccount.ts';
 import { WEB_ACCOUNT_KEY, WEB_CHOICE_KEY, WebAccountStore } from './webAccountStore.ts';
 import type { WebAccountId, WebCredential } from './webAccountStore.ts';
 
@@ -84,9 +89,31 @@ const failureOf = (account: WebAccountId, result: SignInResult): WebSignInFailur
   message: result.error ?? 'No code came back from the sign in',
 });
 
+// The store as the sign in `signInId` reads it. Once the visitor signed out, or another sign in replaced that one, a
+// read throws the sign out (`account_signed_out`) where the store would give the next sign in's credential or none,
+// and a renewal writes nothing. A request of the conversation that sign in answered then fails before it is sent.
+function heldBy(store: WebAccountStore, signInId: string | null, name: string): CredentialStore {
+  const ended = () => signInId === null || store.signInId() !== signInId;
+  return {
+    read: () => {
+      if (ended()) {
+        throw new WalletRequestError(`${name}: the visitor signed out of the account that answered this conversation`,
+          401, undefined, 'account_signed_out');
+      }
+      return store.read();
+    },
+    renew: (credential) => {
+      if (!ended()) {
+        store.renew(credential);
+      }
+    },
+  };
+}
+
 export class WebAccountSource {
   private readonly accounts: Map<WebAccountId, WebAccount>;
-  private readonly sessions = new Map<WebAccountId, ProviderSession>();
+  // The chat session of each account, made for the sign in that holds the store.
+  private readonly sessions = new Map<WebAccountId, { signInId: string | null; session: ProviderSession }>();
   // What each account's model reads, once its provider answered, and the lookups still running.
   private readonly reads = new Map<WebAccountId, ReadableParts>();
   private readonly readsLookups = new Map<WebAccountId, Promise<void>>();
@@ -114,6 +141,13 @@ export class WebAccountSource {
         this.onChange();
       }
     });
+    // A page the browser gives back from its back/forward cache missed the sign ins and sign outs of the pages that
+    // followed it in the tab, so its state is read again from the store.
+    globalThis.addEventListener?.('pageshow', (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        this.onChange();
+      }
+    });
   }
 
   // The accounts the connect window offers, TensorPass first when the site has a key.
@@ -137,8 +171,11 @@ export class WebAccountSource {
       };
     }
     const reads = this.readsOf(account);
-    return { status: 'connected', providerName: account.name, model: account.model, session: this.sessionOf(account),
-      account: account.id, ...(reads ? { reads } : {}), ...(account.toolImages ? { toolImages: true } : {}) };
+    const signInId = this.store.signInId() ?? undefined;
+    return { status: 'connected', providerName: account.name, model: account.model,
+      session: this.sessionOf(account, signInId ?? null), account: account.id, ...(signInId ? { signInId } : {}),
+      ...(reads ? { reads } : {}),
+      ...(account.toolImages ? { toolImages: true } : {}) };
   }
 
   // Whether the visitor picked the signed in web account over the wallet for this site (client.ts).
@@ -232,7 +269,9 @@ export class WebAccountSource {
   planAccess(): PlanAccess | null {
     const held = this.store.read();
     const account = held ? this.accounts.get(held.account) : undefined;
-    return account?.plan ? account.plan(this.store, (refused) => this.signedOut(refused)) : null;
+    return account?.plan
+      ? account.plan(heldBy(this.store, this.store.signInId(), account.name), (refused) => this.signedOut(refused))
+      : null;
   }
 
   // Ends a sign in in progress too, so an exchange that finishes later saves no credential. An account whose
@@ -383,12 +422,13 @@ export class WebAccountSource {
     return this.reads.get(account.id);
   }
 
-  private sessionOf(account: WebAccount): ProviderSession {
-    let session = this.sessions.get(account.id);
-    if (!session) {
-      session = account.session(this.store, (refused) => this.signedOut(refused));
-      this.sessions.set(account.id, session);
+  private sessionOf(account: WebAccount, signInId: string | null): ProviderSession {
+    const made = this.sessions.get(account.id);
+    if (made?.signInId === signInId) {
+      return made.session;
     }
+    const session = account.session(heldBy(this.store, signInId, account.name), (refused) => this.signedOut(refused));
+    this.sessions.set(account.id, { signInId, session });
     return session;
   }
 }

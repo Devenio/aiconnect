@@ -1,11 +1,13 @@
 // TensorPass's free answers on a site with its site key, the gateway played: a visitor signed in to nothing gets
 // the free answers with the count left under each, then the invitation to sign in, TensorPass first; a page opened
-// later shows the invitation at once; a site without a key keeps the connection step; a browser a program drives gets
-// no free answer; and a TensorPass account whose week of free answers is used gets the plans.
+// later shows the invitation at once; free answers that end in the middle of an answer show the invitation alone,
+// and the answer ends once the visitor signs in; a site without a key keeps the connection step; a browser a program
+// drives gets no free answer; and a TensorPass account whose week of free answers is used gets the plans.
 
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
 import { asVisitorBrowser, CORS, playFreeAnswers, playGateway, signedIn, SITE_KEY } from './playedGateway.ts';
+import type { PlayedAnswer, PlayedRequest } from './playedGateway.ts';
 
 // A desktop Chrome's user agent, in place of the headless one Playwright's Chromium gives.
 const CHROME = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) '
@@ -90,6 +92,45 @@ test.describe('a visitor signed in to nothing', () => {
     await expect(page.locator('.aic-invite')).toContainText('Free answers are paused on this site for today.');
   });
 
+});
+
+test.describe('a visitor whose free answers end in the middle of an answer', () => {
+  test.use({ userAgent: CHROME });
+
+  // The last free answer goes to the step that asks for the tool, and the gateway refuses the step that brings its
+  // result, as an answer on tensorpass.app met it on 22 December 2026.
+  test('free answers that end after a tool ran show the invitation alone, and the answer ends once signed in', async ({
+    page, context,
+  }) => {
+    // The role of the last message of each request the model answered: the free answer's first step, then the
+    // step that the sign in continues, with the tool's result.
+    const asked: string[] = [];
+    const search = { id: 's1', name: 'search_books', arguments: { mood: 'calm' } };
+    const script = (request: PlayedRequest): PlayedAnswer => {
+      const last = request.messages.at(-1)?.role ?? '';
+      asked.push(last);
+      return last === 'tool' ? 'Try Piranesi.' : { calls: [search] };
+    };
+    await playGateway(context, { active: true, script, signIn: true });
+    await playFreeAnswers(context, { left: 1, script });
+    await asVisitorBrowser(page);
+    await page.goto(`/?module=inline&siteKey=${SITE_KEY}`);
+    await ask(page, 'A calm book');
+    await expect(page.locator('.aic-invite')).toContainText('You have used the free answers of this site.');
+    await shot(page, 'ended-after-tool');
+    await expect(page.locator('.aic-invite')).toHaveCount(1);
+    await expect(page.locator('.aic-error')).toHaveCount(0);
+
+    const popup = page.waitForEvent('popup');
+    await page.locator('.aic-invite').getByRole('button', { name: 'Continue with TensorPass' }).click();
+    await (await popup).waitForEvent('close');
+    await expect(page.locator('.aic-answer')).toHaveText('Try Piranesi.');
+    await shot(page, 'ended-after-tool-signed-in');
+    await expect(page.locator('.aic-question')).toHaveCount(1);
+    await expect(page.locator('.aic-invite')).toHaveCount(0);
+    await expect(page.locator('.aic-error')).toHaveCount(0);
+    expect(asked).toEqual(['user', 'tool']);
+  });
 });
 
 test.describe('a visitor signed in to nothing, in another language or on a site without a key', () => {

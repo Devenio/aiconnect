@@ -17,12 +17,12 @@
 
 import type { WalletFailureCode } from '../failures.ts';
 import { WalletRequestError } from '../walletProvider.ts';
-import type { SignedOut, WebAccount, WebAccountContext } from './webAccount.ts';
+import type { CredentialStore, SignedOut, WebAccount, WebAccountContext } from './webAccount.ts';
 import { jsonOf, replyMessage, WEB_ACCOUNT_NAMES } from './webAccount.ts';
 import { bearerOf, reaching, webSession } from './openAiCompatibleSession.ts';
 import type { HttpFetch } from './openAiCompatibleSession.ts';
 import { planAccess } from './tensorPassPlan.ts';
-import type { TensorPassCredential, WebAccountStore, WebCredential } from './webAccountStore.ts';
+import type { TensorPassCredential, WebCredential } from './webAccountStore.ts';
 
 export const PLAN_GATEWAY = 'https://plan.tensorpass.app';
 // The header that carries the developer's `devId` on each call to the gateway.
@@ -84,7 +84,7 @@ function underLock<T>(work: () => Promise<T>): Promise<T> {
   return locks ? locks.request(RENEW_LOCK, work) : work();
 }
 
-function heldIn(store: WebAccountStore): TensorPassCredential | null {
+function heldIn(store: CredentialStore): TensorPassCredential | null {
   const credential = store.read();
   return credential?.account === 'tensorpass' ? credential : null;
 }
@@ -93,14 +93,14 @@ function heldIn(store: WebAccountStore): TensorPassCredential | null {
 // without the lock, and so does a tab of a browser without Web Locks, so either may store a newer credential
 // or another account while the renewal is on its way. That credential stands, and the renewal drops the
 // gateway's answer.
-function replaced(store: WebAccountStore, sent: TensorPassCredential): boolean {
+function replaced(store: CredentialStore, sent: TensorPassCredential): boolean {
   return heldIn(store)?.refreshToken !== sent.refreshToken;
 }
 
 // The stored credential renewed, or null once the gateway refuses the refresh token: the visitor signs in
 // again. A credential that replaced the one sent is returned as it is. `stale` is the access token the
 // caller found too old or refused.
-function renewer(endpoint: TokenEndpoint, store: WebAccountStore, onSignedOut: SignedOut) {
+function renewer(endpoint: TokenEndpoint, store: CredentialStore, onSignedOut: SignedOut) {
   return (stale: string | null) => underLock(async () => {
     const held = heldIn(store);
     if (!held || (held.accessToken !== stale && held.expiresAt - RENEW_BEFORE_MS > Date.now())) {
@@ -121,13 +121,14 @@ function renewer(endpoint: TokenEndpoint, store: WebAccountStore, onSignedOut: S
     if (replaced(store, held)) {
       return heldIn(store);
     }
-    store.save(renewed);
+    // The same sign in goes on, so the conversations the tab kept for it stay its own.
+    store.renew(renewed);
     return renewed;
   });
 }
 
 // The stored token, renewed first when it is close to its end, and after a refusal.
-function tokenReader(endpoint: TokenEndpoint, store: WebAccountStore, onSignedOut: SignedOut) {
+function tokenReader(endpoint: TokenEndpoint, store: CredentialStore, onSignedOut: SignedOut) {
   const renew = renewer(endpoint, store, onSignedOut);
   return {
     current: async (): Promise<TensorPassCredential | null> => {

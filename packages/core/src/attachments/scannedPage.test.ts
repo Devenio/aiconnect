@@ -16,7 +16,7 @@ const drawings: Drawing[] = [];
 
 // pdf.js with pages that keep the canvas and the viewport they are drawn with, and draw nothing.
 async function loadPdfJs() {
-  return { getDocument: (source: { data: Uint8Array }) => {
+  return { OPS: pdfjs.OPS, getDocument: (source: { data: Uint8Array }) => {
     const loading = pdfjs.getDocument({ ...source, verbosity: 0 });
     const promise = loading.promise.then((pdf) => ({ numPages: pdf.numPages, getPage: async (number: number) => {
       const page = await pdf.getPage(number);
@@ -68,13 +68,22 @@ class PageFileReader {
 before(() => Object.assign(globalThis, { document: { createElement }, FileReader: PageFileReader }));
 after(() => ['document', 'FileReader', 'scannedPageTest'].forEach((name) => Reflect.deleteProperty(globalThis, name)));
 
-// A PDF of `count` pages without text, each `width` by `height` points, as a scanner writes it.
-function scan(width: number, height: number, count = 1): File {
-  const kids = Array.from({ length: count }, (_, index) => `${index + 3} 0 R`).join(' ');
+// A PDF of `count` pages without text, each `width` by `height` points, as a scanner writes it, then a page for each
+// of `contents`, which writes with /Font and paints one grey pixel with /Image.
+function scan(width: number, height: number, count = 1, contents: string[] = []): File {
+  const page = `/Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}]`;
+  const kids = Array.from({ length: count + contents.length }, (_, index) => `${index + 5} 0 R`);
+  const first = 5 + kids.length;
   const objects = [
     '<< /Type /Catalog /Pages 2 0 R >>',
-    `<< /Type /Pages /Kids [${kids}] /Count ${count} >>`,
-    ...Array<string>(count).fill(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] >>`),
+    `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>`,
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+    '<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >> '
+      + 'stream\n~\nendstream',
+    ...Array<string>(count).fill(`<< ${page} >>`),
+    ...contents.map((_, index) => `<< ${page} /Contents ${first + index} 0 R `
+      + '/Resources << /Font << /Font 3 0 R >> /XObject << /Image 4 0 R >> >> >>'),
+    ...contents.map((content) => `<< /Length ${content.length} >> stream\n${content}\nendstream`),
   ];
   const body = objects.map((object, index) => `${index + 1} 0 obj ${object} endobj\n`).join('');
   return new File([`%PDF-1.7\n${body}trailer << /Root 1 0 R /Size ${objects.length + 1} >>\n%%EOF\n`], 'scan.pdf');
@@ -124,6 +133,17 @@ test('the dense pages of a long scan are drawn smaller, so all of them fit in on
   assert.ok(length <= 5_010_000, `${length} characters`);
   // Every page still holds more pixels than one per point.
   assert.ok(drawings.every(({ canvas }) => canvas.height > 842));
+});
+
+test('only the pages drawn share the room, a scan with a line of text over it included', async () => {
+  charactersPerPixel = DENSE;
+  const text = 'BT /Font 9 Tf 20 20 Td (Case 1:26-cv-01234 Document 12) Tj ET';
+  const beside = await sent([scan(595, 842, 2, Array<string>(18).fill(text))]);
+  assert.deepEqual({ pages: beside.pages, unread: beside.unread }, { pages: 2, unread: 0 });
+  assert.deepEqual(drawings.map(({ canvas }) => canvas.height), [IMAGE_LONG_SIDE, IMAGE_LONG_SIDE]);
+  const stamped = await sent([scan(595, 842, 10, Array<string>(10).fill(`q 595 0 0 842 0 0 cm /Image Do Q ${text}`))]);
+  assert.deepEqual({ pages: stamped.pages, unread: stamped.unread }, { pages: 20, unread: 0 });
+  assert.ok(stamped.length <= 5_010_000, `${stamped.length} characters`);
 });
 
 test('the scans of a question share the room its photos leave', async () => {

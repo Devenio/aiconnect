@@ -26,6 +26,10 @@ export interface CodeExchange {
 
 export type SignedOut = (refused: WebCredential) => void;
 
+// What an account's chat session and plan read of the store: the credential of the sign in they were made for, and
+// the renewal of that credential (webAccountSource.ts).
+export type CredentialStore = Pick<WebAccountStore, 'read' | 'renew'>;
+
 export interface WebAccount {
   id: WebAccountId;
   // The account's name as the connect window and the chat show it.
@@ -34,9 +38,9 @@ export interface WebAccount {
   authorizeUrl(request: AuthorizeRequest): string;
   exchange(request: CodeExchange): Promise<WebCredential>;
   // `onSignedOut` runs with the credential that stopped opening the account.
-  session(store: WebAccountStore, onSignedOut: SignedOut): ProviderSession;
+  session(store: CredentialStore, onSignedOut: SignedOut): ProviderSession;
   // The plan of an account that sells one, TensorPass's, for the chat's offer to subscribe.
-  plan?(store: WebAccountStore, onSignedOut: SignedOut): PlanAccess;
+  plan?(store: CredentialStore, onSignedOut: SignedOut): PlanAccess;
   // What the account's model reads besides text, for an account whose provider publishes it: OpenRouter's.
   reads?(): Promise<ReadableParts>;
   // The page's request carries the images of tool results, as a user message after the tool messages

@@ -3,7 +3,7 @@
   "name": "io.github.tensorpass/aiconnect-docs",
   "title": "AI Connect docs",
   "description": "Search and read the AI Connect SDK docs, and read its five Agent Skills as MCP resources.",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "websiteUrl": "https://tensorpass.app/docs",
   "repository": {
     "url": "https://github.com/tensorpass/aiconnect",

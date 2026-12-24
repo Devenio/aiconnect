@@ -21,6 +21,15 @@ test('reads a PDF or an image the browser left untyped from its extension', () =
   assert.equal(mediaTypeOf({ name: 'photo.png', type: 'image/jpeg' }), 'image/jpeg');
 });
 
+test('refuses a file whose extension names a key every object inherits, as constructor or __proto__', () => {
+  for (const name of ['notes.constructor', 'notes.__proto__', 'notes.toString', 'notes.hasOwnProperty']) {
+    assert.deepEqual(checkAttachment({ name, type: '', size: 10 }, {}, 0), { ok: false, refusal: 'type' });
+    assert.deepEqual(checkAttachment({ name, type: 'application/octet-stream', size: 10 }, {}, 0),
+      { ok: false, refusal: 'type' });
+  }
+  assert.equal(mediaTypeOf({ name: 'notes.constructor', type: 'text/plain' }), 'text/plain');
+});
+
 test('takes images, PDFs and text files, and refuses other types', () => {
   assert.deepEqual(checkAttachment({ name: 'a.png', type: 'image/png', size: 10 }, {}, 0),
     { ok: true, kind: 'image', mediaType: 'image/png' });

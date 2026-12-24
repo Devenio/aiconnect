@@ -20,6 +20,7 @@ import { legacyTaskServer, listening, sessionedLegacyTaskServer } from './taskSe
 import { TASKS_EXTENSION } from './taskShapes.ts';
 
 const INTERRUPTED = 'Tool error: This action was interrupted. Its outcome is unknown; check before doing it again.';
+const CHAT = { conversationId: 'aiconnect:chat:hook:reports' };
 const SUBSCRIPTION_ID = 'io.modelcontextprotocol/subscriptionId';
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const PENDING = Symbol('pending');
@@ -47,11 +48,11 @@ test('F1a: resuming a 2025-11-25 task the server forgot reads as interrupted (as
   await before.listTools();
   const page = new AbortController();
   t.after(() => page.abort(new Error('The chat left the page')));
-  void before.callTool('report', {}, { callId: 'c1', signal: page.signal }).catch(() => {});
+  void before.callTool('report', {}, { ...CHAT, callId: 'c1', signal: page.signal }).catch(() => {});
   await server.created;
   await wait(50);
   server.forget();
-  const outcome = await new McpToolSource(url).resume('report', 'c1');
+  const outcome = await new McpToolSource(url).resume('report', 'c1', CHAT);
   assert.equal(outcome, INTERRUPTED, `got: ${String(outcome)}`);
 });
 
@@ -63,12 +64,12 @@ test('F1b: a page that loads again on a 2025-11-25 server with sessions reads it
   await before.listTools();
   const page = new AbortController();
   t.after(() => page.abort(new Error('The chat left the page')));
-  void before.callTool('report', {}, { callId: 'c1', signal: page.signal }).catch(() => {});
+  void before.callTool('report', {}, { ...CHAT, callId: 'c1', signal: page.signal }).catch(() => {});
   await server.created;
   await wait(50);
   const after = new McpToolSource(url);
   await after.listTools();
-  const outcome = await after.resume('report', 'c1');
+  const outcome = await after.resume('report', 'c1', CHAT);
   assert.equal(server.runs(), 1);
   assert.equal(outcome, INTERRUPTED, `got: ${String(outcome)}`);
 });

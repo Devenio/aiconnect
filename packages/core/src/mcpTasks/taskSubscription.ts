@@ -4,9 +4,10 @@
 // once with `tasks/get`, since a state sent before the acknowledgement reached no stream, and that read is let to end
 // even when the stream ends first.
 
-import { DEFAULT_REQUEST_TIMEOUT_MSEC, SdkHttpError, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/client';
+import { DEFAULT_REQUEST_TIMEOUT_MSEC, SUBSCRIPTION_ID_META_KEY } from '@modelcontextprotocol/client';
 import type { JSONRPCNotification } from '@modelcontextprotocol/client';
 import { eitherSignal } from '../eitherSignal.ts';
+import { neverAnswered } from '../neverAnswered.ts';
 import type { TaskChannel } from './taskChannel.ts';
 import { readTask, taskEnd } from './taskShapes.ts';
 import type { TaskEnd, TaskState } from './taskShapes.ts';
@@ -21,14 +22,6 @@ const ACKNOWLEDGED = 'notifications/subscriptions/acknowledged';
 // requests did not reach the server; the server refused it, left the task out of its acknowledgement or acknowledged
 // nothing in time; or the server no longer knows the task.
 export type Watched = TaskEnd | 'dropped' | 'unreached' | 'refused' | 'unknown';
-
-const SERVER_ERROR = 500;
-
-// Whether a request failed before the server could answer it, so the failure says nothing of the task: `fetch` rejects
-// with a TypeError when the network fails, and a gateway answers with a 5xx status while the server behind it restarts.
-function neverAnswered(error: unknown): boolean {
-  return error instanceof TypeError || (error instanceof SdkHttpError && (error.status ?? 0) >= SERVER_ERROR);
-}
 
 type Params = { _meta?: Record<string, unknown>; notifications?: { taskIds?: unknown } } | undefined;
 

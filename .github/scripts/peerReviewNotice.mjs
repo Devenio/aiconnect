@@ -7,10 +7,12 @@ import { DIRECTION_HEADING, TECHNICAL_HEADING } from './peerReview.mjs';
 export const NOTICE_MARKER = '<!-- peer-review-notice -->';
 
 const TECHNICAL_GUIDANCE = 'The commit you reviewed, the commands you ran and what they printed, what you tested by'
-  + ' hand, and the regressions you looked for. Write your text below this line.';
+  + ' hand, the regressions you looked for, and the AI models that helped write this review, each in full with its'
+  + ' version, or none. Write your text below this line.';
 const DIRECTION_GUIDANCE = 'Why merging this pull request matters for where the SDK and the apps are going: what it'
   + ' brings to sites and visitors, the rule of the direction in CONTRIBUTING.md it follows (its number), and why it'
-  + ' breaks none of the others. Write your text below this line.';
+  + ' breaks none of the others, and the AI models that helped write this review, each in full with its version,'
+  + ' or none. Write your text below this line.';
 
 // One review section as a fenced block, which GitHub shows with a copy button.
 export function reviewBlock(heading, guidance) {

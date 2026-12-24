@@ -3,113 +3,14 @@ import { afterEach, test } from 'node:test';
 import type { ConnectionState } from '../connectionState.ts';
 import type { HttpFetch } from './openAiCompatibleSession.ts';
 import { finishSignIn } from './finishSignIn.ts';
+import {
+  exchangeFetch, installBrowser, mapStorage, ORIGIN, removeBrowser, source, until,
+} from './signInBrowser.testing.ts';
 import { SIGN_IN_WAIT_MS, isSignInReturn, keepForRedirect, markWindow, windowMark } from './signInWindow.ts';
 import { WebAccountSource } from './webAccountSource.ts';
 import { WebAccountStore } from './webAccountStore.ts';
-import type { KeyValueStorage } from './webAccountStore.ts';
 
-const ORIGIN = 'https://shop.example';
-
-function mapStorage(): KeyValueStorage {
-  const values = new Map<string, string>();
-  return {
-    getItem: (key) => values.get(key) ?? null,
-    setItem: (key, value) => void values.set(key, value),
-    removeItem: (key) => void values.delete(key),
-  };
-}
-
-interface Browser {
-  popups: { location: { href: string }; closed: boolean; close: () => void }[];
-  assigned: string[];
-  replaced: string[];
-  closedSelf: number;
-  // Delivers a message to the page as `postMessage` does, from the origin given.
-  deliver: (data: unknown, origin: string) => void;
-}
-
-const GLOBALS = ['window', 'location', 'history', 'localStorage', 'sessionStorage'];
-
-// A page of the site in a browser: one window, its address, its history and its two storages. A popup the
-// page opens shares the window here, as a page of the same origin shares the storage.
-function installBrowser({ href, popups = true }: { href: string; popups?: boolean }): Browser {
-  const target = new EventTarget();
-  const browser: Browser = {
-    popups: [], assigned: [], replaced: [], closedSelf: 0,
-    deliver: (data, origin) => target.dispatchEvent(new MessageEvent('message', { data, origin })),
-  };
-  const location = {
-    href,
-    get origin() {
-      return new URL(this.href).origin;
-    },
-    assign: (url: string) => browser.assigned.push(url),
-    replace: (url: string) => browser.replaced.push(url),
-  };
-  const window = Object.assign(target, {
-    opener: {
-      postMessage: (data: unknown, origin: string) => origin === location.origin && browser.deliver(data, origin),
-    },
-    // The sign in's window has a name, so the browser hands an open one to the next `window.open`.
-    open: () => {
-      if (!popups) {
-        return null;
-      }
-      const open = browser.popups.find((popup) => !popup.closed);
-      if (open) {
-        return open;
-      }
-      const popup = { location: { href: 'about:blank' }, closed: false, close: () => (popup.closed = true) };
-      browser.popups.push(popup);
-      return popup;
-    },
-    close: () => (browser.closedSelf += 1),
-  });
-  Object.defineProperty(window, 'closed', { get: () => browser.closedSelf > 0, configurable: true });
-  const history = {
-    state: null,
-    replaceState: (_state: unknown, _title: string, url: string) => (location.href = url),
-  };
-  const values = { window, location, history, localStorage: mapStorage(), sessionStorage: mapStorage() };
-  for (const name of GLOBALS) {
-    const value = values[name as keyof typeof values];
-    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
-  }
-  return browser;
-}
-
-afterEach(() => {
-  for (const name of GLOBALS) {
-    delete (globalThis as Record<string, unknown>)[name];
-  }
-});
-
-const exchangeFetch: HttpFetch = async (url) => (url.endsWith('/oauth/token')
-  ? Response.json({ access_token: 'tpp-1', refresh_token: 'tpr-1', expires_in: 900 })
-  : Response.json({ key: 'sk-or-1' }));
-
-function source(store = new WebAccountStore(mapStorage()), fetch = exchangeFetch, signInCallback?: string) {
-  const changes: ConnectionState[] = [];
-  const web: WebAccountSource = new WebAccountSource({
-    options: { siteKey: 'tpk_site', planGateway: 'https://gateway.test', signInCallback },
-    onChange: () => changes.push(web.state()),
-    store,
-    fetch,
-  });
-  return { web, changes, store };
-}
-
-const until = (changes: ConnectionState[], status: string) => new Promise<ConnectionState>((resolve) => {
-  const check = () => {
-    const found = changes.find((change) => change.status === status);
-    if (found) {
-      resolve(found);
-    } else {
-      setTimeout(check, 1);
-    }
-  };
-  check();
-});
+afterEach(removeBrowser);
 
 // The state without TensorPass's free answers, which every page of a site with a site key offers
 // (freeAnswers.test.ts covers them).
@@ -211,30 +112,6 @@ test('a blocked popup signs in through the page itself, which finishes the sign 
   const activeKey = signedOut.status === 'noWallet' ? signedOut.activeKey : undefined;
   assert.equal(activeKey?.account, 'openrouter');
   assert.match(activeKey?.url ?? '', /^https:\/\/openrouter\.ai\/keys\/[\da-f]{64}$/);
-});
-
-// Android's WebView opens no window unless its app supports several, which is off by default
-// (WebSettings.setSupportMultipleWindows): `window.open` returns the page's own window there, and the WebView
-// starts taking the page to about:blank#blocked.
-test('a web view that answers window.open with the page\'s own window signs in through the page itself', async () => {
-  const browser = installBrowser({ href: `${ORIGIN}/books` });
-  let stopped = 0;
-  Object.assign(window, { location, open: () => window, stop: () => (stopped += 1) });
-  const store = new WebAccountStore(mapStorage());
-  await source(store).web.signIn('openrouter');
-  // The page leaves for the provider's sign in.
-  window.dispatchEvent(new Event('pagehide'));
-  assert.equal(browser.assigned.length, 1, 'the page keeps its sign in and goes to the provider itself');
-  assert.equal(stopped, 1, 'the navigation the web view began is cancelled');
-  const authorize = new URL(browser.assigned[0]);
-  assert.equal(authorize.origin, 'https://openrouter.ai');
-
-  location.href = `${authorize.searchParams.get('callback_url')}?code=code-7`;
-  const returned = source(store);
-  assert.equal(returned.web.takeCallback(), 'redirect');
-  assert.equal(location.href, `${ORIGIN}/books`);
-  await until(returned.changes, 'connected');
-  assert.deepEqual(store.read(), { account: 'openrouter', key: 'sk-or-1' });
 });
 
 test('a new sign in clears the key page, and a TensorPass sign out revokes its token with no key page', async () => {

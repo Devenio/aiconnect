@@ -15,13 +15,18 @@
 // task its server keeps: the next page asks the source for its result and continues the turn. A chat that leaves the
 // page, as on a route change, leaves such a task to run. The conversation is kept for the rest of the tab's visit,
 // after each answer and each of those writes, so the next page of the site takes it back (savedConversation.ts). The
-// kinds of call the visitor approved and the classifier's blocks are kept until `reset` or the next page.
+// kinds of call the visitor approved and the classifier's blocks are kept until `reset` or the next page. A chat a web
+// account's sign in answered starts again once that sign in ends on this page or in another tab, and once another sign
+// in replaces it (`useSignInEnd`). It drops its turns and stops its running answer. A second sign in that the visitor
+// opens and cancels leaves the chat as it was. The session of the sign in that ended sends no request after it
+// (webAccountSource.ts of the core), so the next account receives no request of the conversation.
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject, SetStateAction } from 'react';
 import { answeringState, createApprovalMemory, createChatGuard } from '@tensorpass/aiconnect';
 import type {
-  ApprovalAnswer, ApprovalMemory, ApprovalSetting, ChatGuard, ChatMessage, GuardPolicy, ToolCall, ToolSource,
+  ApprovalAnswer, ApprovalMemory, ApprovalSetting, ChatGuard, ChatMessage, ConnectionState, GuardPolicy, ToolCall,
+  ToolSource,
 } from '@tensorpass/aiconnect';
 import { UNKNOWN_READS } from '@tensorpass/aiconnect/attachments';
 import type { PreparedAttachment } from '@tensorpass/aiconnect/attachments';
@@ -30,6 +35,7 @@ import type { ToolApproval } from './chatApproval.ts';
 import { allowCall, continueTurn, PAGE_LEFT, resumeWaitingCalls, sendQuestion } from './chatRun.ts';
 import { useCosignWatch } from './cosignWatch.ts';
 import { waitingCalls } from './interruptedCalls.ts';
+import { signInEnded } from './savedConversation.ts';
 import type { AnswerFailure, ChatApproval, RunningAnswer, SendContext } from './chatRun.ts';
 import { useConversationKey, useKeptConversation } from './useKeptConversation.ts';
 
@@ -41,6 +47,10 @@ export interface ToolActivity {
   // False for a tool the site keeps out of the `visibleTools` of its guards, whose activity the
   // interface does not show.
   visible?: boolean;
+  // The length of the turn's `answer` when the model asked for the call, or when the visitor allowed a blocked call
+  // anyway: the text from there on is what the model wrote after it, so an interface can leave out an announcement the
+  // visitor's decision made out of date.
+  answerBefore?: number;
   // How the call was approved, for a chat with `approval`: a card that waits, a call approved, declined, left to
   // expire or blocked by the Auto classifier with its reason. A call that ran with no card has none.
   approval?: ToolApproval;
@@ -146,29 +156,35 @@ type ChatState = ReturnType<typeof useChatState>;
 // The context of a run on the connection, read when the run starts, with the conversation's guard and `keep`, which
 // keeps the conversation for the next page. A blocked call the visitor allows anyway runs on the connection of that
 // moment, unless an answer runs or the chat left the page.
-function useRunContext(options: UseAiChatOptions, chat: ChatState, left: RefObject<boolean>, keep: () => void) {
+function useRunContext(options: UseAiChatOptions, chat: ChatState, left: RefObject<boolean>,
+  { keep, conversationId }: { keep: () => void; conversationId: () => string | undefined }) {
   const { client, moduleMessages, failureMessages } = useAiConnect();
   const { tools, guards, toolImages = true, approval } = options;
   const { transcriptRef, turnStartsRef, restartsRef, runningRef, activeGuardRef, approvalMemoryRef } = chat;
-  const { setGuard, setTurns, setFailure, setBusy } = chat;
+  const { setGuard, setTurns, setFailure, setBusy, latestTurnsRef } = chat;
   return useCallback(function contextOf(connection: SendContext['connection']): SendContext {
     activeGuardRef.current ??= createChatGuard(guards);
     setGuard(activeGuardRef.current);
+    // A call blocked in this conversation runs only in it: once the chat started again, as New chat or the end of the
+    // sign in that answered does, an interface that still holds the card's `allowAnyway` runs nothing.
+    const restarts = restartsRef.current;
     const allowAnyway = (call: ToolCall) => {
       const now = answeringState(client.state);
-      if (!runningRef.current && !left.current && now) {
+      if (!runningRef.current && !left.current && now && restartsRef.current === restarts) {
         void allowCall(call, contextOf(now));
       }
     };
     const chatApproval: ChatApproval | undefined = approval
       ? { setting: approval, memory: approvalMemoryRef.current, allowAnyway }
       : undefined;
+    const conversation = conversationId();
     return { connection, toolImages, guard: activeGuardRef.current, tools, approval: chatApproval,
-      transcript: transcriptRef, turnStarts: turnStartsRef, keep, restarts: restartsRef, running: runningRef, setTurns,
-      setFailure, setBusy, copy: moduleMessages, failures: { client, messages: failureMessages } };
-  }, [client, tools, guards, toolImages, approval, moduleMessages, failureMessages, left, keep, transcriptRef,
-    turnStartsRef, restartsRef, runningRef, activeGuardRef, approvalMemoryRef, setGuard, setTurns, setFailure,
-    setBusy]);
+      transcript: transcriptRef, turns: latestTurnsRef, turnStarts: turnStartsRef, keep, restarts: restartsRef,
+      running: runningRef, setTurns, setFailure, setBusy, copy: moduleMessages,
+      failures: { client, messages: failureMessages }, ...(conversation && { conversationId: conversation }) };
+  }, [client, tools, guards, toolImages, approval, moduleMessages, failureMessages, left, keep, conversationId,
+    transcriptRef, latestTurnsRef, turnStartsRef, restartsRef, runningRef, activeGuardRef, approvalMemoryRef, setGuard,
+    setTurns, setFailure, setBusy]);
 }
 
 // The runs a chat starts on the connection of that moment, unless the chat left the page: a question, and the last
@@ -244,6 +260,30 @@ function useTakeBacks(chat: ChatState, system: string, forget: () => void) {
   return { reset, dropFailedTurn };
 }
 
+// Runs `end` once the sign in of the web account that answered the chat ends, by the visitor, because its credential
+// stopped opening the account, or because another sign in replaced it (`signInEnded`). React unmounts the effects of a
+// chat it keeps hidden, as in an Activity, which Next.js uses for the pages a visitor left, so the chat reads the state
+// again as it is shown, before the page paints, and compares it with the last one it saw. A second sign in tells
+// nothing while it runs, so the chat compares the state after it with the one before it: a visitor who cancels it
+// goes on with the sign in that answered. A sign out that leaves the wallet's check on the page starts it at once.
+export function useSignInEnd(end: () => void): void {
+  const { client } = useAiConnect();
+  const previous = useRef<ConnectionState>(client.state);
+  useLayoutEffect(() => {
+    const follow = (next: ConnectionState) => {
+      const before = previous.current;
+      if (next.status !== 'signingIn') {
+        previous.current = next;
+      }
+      if (signInEnded(before, next)) {
+        end();
+      }
+    };
+    follow(client.state);
+    return client.subscribe(follow);
+  }, [client, end]);
+}
+
 // The chat, with its conversation kept under `key` (useKeptConversation.ts), or under none when it is null. The
 // modules give a key of their own form, and their Try again continues a turn whose tools ran before its answer failed
 // with `continueTurn`, which `useAiChat` leaves out.
@@ -255,14 +295,17 @@ export function useChatKeptUnder(options: UseAiChatOptions, key: string | null) 
   const { turns, busy, latestTurnsRef } = chat;
   const stop = useCallback(() => runningRef.current?.controller.abort(), [runningRef]);
   const left = useLeftPage(useCallback(() => runningRef.current?.controller.abort(PAGE_LEFT), [runningRef]));
-  const { restored, forget, keep } = useKeptConversation({ key, client, system, guards, transcript: transcriptRef,
+  const { restored, forget, keep, conversationId } = useKeptConversation({ key, client, system, guards,
+    transcript: transcriptRef,
     turnStarts: turnStartsRef, resumes: options.tools?.resume !== undefined, activeGuard: activeGuardRef, setGuard,
     setTurns, running: { turns, busy, latestTurns: latestTurnsRef, answer: runningRef } });
-  const contextOf = useRunContext(options, chat, left, keep);
+  const contextOf = useRunContext(options, chat, left, { keep, conversationId });
   const { send, continueLast } = useRuns(contextOf, left);
   useResumedCalls(restored, chat, contextOf, left);
   useCosignWatch(turns, setTurns, options.approval);
   const { reset, dropFailedTurn } = useTakeBacks(chat, system, forget);
+  // The turns, the running answer and the conversation the tab kept belong to the sign in that answered them.
+  useSignInEnd(reset);
 
   const answering = answeringState(state);
   const aiChat = {

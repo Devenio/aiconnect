@@ -13,10 +13,11 @@
 //
 // The links are read as a site's own renderer would draw them, since a site may render the answer with its own
 // Markdown or HTML renderer: Markdown links, images, reference definitions and autolinks with every spelling a
-// renderer gives their destination, bare web addresses, and the addresses of the answer's raw HTML, which
-// htmlAddresses.ts reads. Each pattern reads a stretch of the answer once, so a check costs time in proportion
-// to the answer's length. While the answer streams, the guard runs on every piece, and answerStream.ts reads each
-// piece once, so a long answer costs time in proportion to its length too.
+// renderer gives their destination, bare web addresses, with a scheme or with none (markdownAddresses.ts), and the
+// addresses of the answer's raw HTML, which htmlAddresses.ts reads. Each pattern reads a stretch of the answer
+// once, so a check costs time in proportion to the answer's length. While the answer streams, the guard runs on
+// every piece, and answerStream.ts reads each piece once, so a long answer costs time in proportion to its length
+// too.
 
 import { AnswerReading, patternsOf } from './answerStream.ts';
 import type { AnswerVerdict, GuardPolicy } from './policy.ts';

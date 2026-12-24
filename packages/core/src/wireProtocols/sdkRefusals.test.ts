@@ -256,3 +256,15 @@ test('a field no reader lists gets a 400 naming it in each SDK, and a field a re
   assert.equal(store.text, 'Gemini');
   assert.equal(wallet.requests.length, 4);
 });
+
+test('an unknown field of a configuration_update gets a 400 that names it, before the wallet is asked', async () => {
+  const wallet = scriptedWallet(textReply('Hello'));
+  const client = new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 });
+  const update = { type: 'configuration_update' as const, instructions: 'Answer in French' };
+  await assert.rejects(
+    client.responses.create({ model: 'gpt-6-luna', input: [update, { role: 'user', content: 'Hi' }] }),
+    (error: { status?: number; message: string }) => error.status === 400
+      && error.message.includes('AI Wallet does not take the field configuration_update.instructions'),
+  );
+  assert.equal(wallet.requests.length, 0);
+});

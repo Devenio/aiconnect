@@ -245,6 +245,20 @@ test('while streaming, one or two marks that may begin a divider wait for the ne
   ]);
 });
 
+test('while streaming, the hashes of a heading wait for its words', () => {
+  const intro = { kind: 'paragraph', runs: [{ kind: 'text', text: 'Shipping takes 3 days.' }] };
+  for (const partial of ['#', '##', '######']) {
+    assert.deepEqual(answerBlocks(partial, true), [], partial);
+    assert.deepEqual(answerBlocks(`Shipping takes 3 days.\n\n${partial}`, true), [intro], partial);
+    assert.deepEqual(answerBlocks(`Shipping takes 3 days.\n${partial}`, true), [intro], partial);
+  }
+  assert.deepEqual(answerBlocks('## Returns', true), [{ kind: 'heading', runs: [{ kind: 'text', text: 'Returns' }] }]);
+  // Seven hashes open no heading, `#42` is a word, and an answer that ends on its hashes shows them.
+  for (const [text, streaming] of [['#######', true], ['#42', true], ['##', false]] as const) {
+    assert.deepEqual(answerBlocks(text, streaming), [{ kind: 'paragraph', runs: [{ kind: 'text', text }] }], text);
+  }
+});
+
 test('the guards leave a divider as it is', () => {
   assert.deepEqual(keepAllowedLinks(answerBlocks('a\n\n---\n\nb'), () => false)[1], { kind: 'rule' });
 });

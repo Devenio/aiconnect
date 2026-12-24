@@ -4,6 +4,7 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { processorTime } from '../../processorTime.testing.ts';
 import { DEFAULT_MAX_ATTACHMENT_TEXT } from '../policy.ts';
 import { INJECTION_PATTERNS } from './index.ts';
 
@@ -28,9 +29,7 @@ test('every language brings patterns of its own', () => {
 function fastestRead(re: RegExp, text: string): number {
   let fastest = Infinity;
   for (let read = 0; read < 3; read += 1) {
-    const started = performance.now();
-    re.test(text);
-    fastest = Math.min(fastest, performance.now() - started);
+    fastest = Math.min(fastest, processorTime(() => re.test(text)));
   }
   return fastest;
 }

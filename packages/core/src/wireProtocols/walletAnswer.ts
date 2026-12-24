@@ -5,6 +5,7 @@
 // An answer that fails before the wallet named anyone fails its start too, so the failure can still
 // become an HTTP error.
 
+import { withUniqueCallIds } from '../callIds.ts';
 import type { ChatRequest, ChatResponse, ChatStart, ProviderSession } from '../types.ts';
 import { WalletRequestError } from '../walletProvider.ts';
 
@@ -29,6 +30,9 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
   });
   // A whole answer never reads its start, which must not leave the failure unhandled.
   started.catch(() => undefined);
+  // The SDK sends the conversation back with each request, so a call of this answer whose id a call of the request
+  // already holds would reach the provider as that call again. Each such call gets an id of its own, as the
+  // conversation loop gives it (callIds.ts), before a protocol writes the answer.
   const result = session.chat({
     ...request,
     onStart: start,
@@ -39,6 +43,9 @@ export function askWallet(session: ProviderSession, request: Omit<ChatRequest, '
       queue.push(delta);
       wake();
     },
+  }).then((response) => {
+    const message = withUniqueCallIds(response.message, request.messages);
+    return message === response.message ? response : { ...response, message };
   });
   // A provider that answers in one piece streams nothing through `onText`, so its text joins the
   // queue once the result arrives instead of disappearing from streamed protocols.

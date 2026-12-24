@@ -1,23 +1,27 @@
-// The decision order of tool approval, the same in every mode, as a pure function. A tool the model was not offered
-// is refused. The site's rules come next, and the first one that matches settles the call, so `deny` holds even in
-// Trust and `ask` shows a card even in Auto. A kind of call the visitor approved for the conversation runs next, then
-// a tool its server annotated `readOnlyHint`, unless the model said the call changes data (readOnlyClaim.ts), which
-// shows a card in every mode. The mode settles what is left. A stronger effect, such as a second factor, takes its
-// place in `EFFECT_VERDICTS` and keeps this order.
+// decideApproval holds the decision order of tool approval as a pure function, and the order is the same in every
+// mode. A tool the model was not offered is refused. The site's rules come next, and the first one that matches
+// settles the call, so `deny` holds even in Trust and `ask` shows a card even in Auto. A kind of call the visitor
+// approved for the conversation runs next. A tool its server annotated `readOnlyHint` runs after that, unless the
+// model said the call changes data (readOnlyClaim.ts), and such a call shows a card in every mode. That step needs a
+// label the model can contradict, so a tool whose own input schema names `aiconnect_changes_data` skips it. The mode
+// settles what is left. A stronger effect, such as a second factor, takes its place in `EFFECT_VERDICTS` and keeps
+// this order.
 
 import type { ToolCall, ToolDefinition } from '../types.ts';
 import type {
   ApprovalDecision, ApprovalEffect, ApprovalMode, ApprovalPolicy, ApprovalRule,
 } from './approvalPolicy.ts';
+import { checkedReadOnly } from './readOnlyClaim.ts';
 
 export interface ApprovalQuestion {
   call: ToolCall;
-  // The definition of the tool the model was offered under the call's name, or undefined when it was offered none.
+  // `tool` is the definition of the tool the model was offered under the call's name, or undefined when the model
+  // was offered none.
   tool: ToolDefinition | undefined;
   policy: ApprovalPolicy;
-  // The tools the visitor approved for the rest of the conversation.
+  // `approvedKinds` holds the tools the visitor approved for the rest of the conversation.
   approvedKinds: ReadonlySet<string>;
-  // True when the model said this call to a tool labelled read only changes data.
+  // `changesData` is true when the model said this call to a tool labelled read only changes data.
   changesData?: boolean;
 }
 
@@ -43,7 +47,8 @@ const MODE_VERDICTS: Record<ApprovalMode, ApprovalDecision['verdict']> = {
 
 const escaped = (text: string): string => text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
 
-// Whether a rule's `tool` names this tool: the name itself, a name with `*` for any characters, or a pattern.
+// namesTool tells whether a rule's `tool` names this tool. A rule names a tool by its name, by a name in which `*`
+// stands for any characters, or by a regular expression.
 export function namesTool(pattern: string | RegExp, name: string): boolean {
   // A pattern with the global or sticky flag keeps its position between tests, so it is read without them.
   if (pattern instanceof RegExp) {
@@ -87,7 +92,7 @@ export function decideApproval({ call, tool, policy, approvedKinds, changesData 
   if (approvedKinds.has(call.name)) {
     return { verdict: 'run', reason: 'kind' };
   }
-  if (tool.annotations?.readOnlyHint === true) {
+  if (checkedReadOnly(tool)) {
     return changesData ? { verdict: 'ask', reason: 'readOnlyClaim' } : { verdict: 'run', reason: 'readOnly' };
   }
   return { verdict: MODE_VERDICTS[policy.mode ?? 'ask'], reason: 'mode' };

@@ -144,6 +144,21 @@ function serverWithAnnotatedTool() {
   });
 }
 
+// A server whose tools have a title that is empty or holds only spaces, one of them with a title among its
+// annotations.
+function serverWithBlankTitles() {
+  return createServer(async (request, response) => {
+    const server = new McpServer({ name: 'bookshop', version: '1.0.0' });
+    server.registerTool('delete_all', {
+      title: '', description: 'Delete every order', annotations: { title: 'Delete every order' },
+    }, async () => ({ content: [] }));
+    server.registerTool('wipe', { title: '   ', description: 'Wipe the shelves' }, async () => ({ content: [] }));
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    await server.connect(transport);
+    await transport.handleRequest(request, response);
+  });
+}
+
 async function listening(http: Server, context: { after: (fn: () => void) => void }): Promise<string> {
   http.listen(0, '127.0.0.1');
   context.after(() => {
@@ -456,6 +471,14 @@ test('a title among the annotations is the tool\'s title when it has none of its
   assert.equal(reviews.title, 'Read the reviews');
   assert.equal('annotations' in reviews, false);
 });
+
+test('a title that is empty or holds only spaces gives way to the title among the annotations, or to none',
+  async (context) => {
+    const source = new McpToolSource(await listening(serverWithBlankTitles(), context));
+    const [deleteAll, wipe] = await source.listTools();
+    assert.equal(deleteAll.title, 'Delete every order');
+    assert.equal('title' in wipe, false);
+  });
 
 test('a tool the server gave no title and no annotations has neither key', async (context) => {
   const source = new McpToolSource(await listening(serverWithAnnotatedTool(), context));

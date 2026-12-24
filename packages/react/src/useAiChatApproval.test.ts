@@ -105,6 +105,98 @@ test('a declined call does not run, and the model\'s explanation ends the turn',
   assert.equal(turns()[0].answer, 'Ordering.\n\nI did not order it.');
 });
 
+// What the last turn shows from its last call on, as a site that draws its own card reads it.
+function afterLastCall(): string {
+  const { answer: text, tools } = turns().at(-1)!;
+  return text.slice(tools.at(-1)?.answerBefore).trim();
+}
+
+test('a call keeps where the answer stood when the model asked for it, so a site leaves the announcement of a '
+  + 'declined call out', async () => {
+  const { tools } = shop();
+  const chat = useChatWith(orderSession(['I did not order it.']).session, tools, 'ask');
+  const sent = chat.send('Order Piranesi');
+  const waiting = await card();
+  const whileWaiting = afterLastCall();
+  waiting.decide?.('decline');
+  await sent;
+  assert.equal(turns()[0].answer, 'Ordering.\n\nI did not order it.');
+  assert.equal(whileWaiting, '');
+  assert.equal(afterLastCall(), 'I did not order it.');
+});
+
+test('each call of a turn keeps its own place in the answer, with no approval too', async () => {
+  const { tools } = shop();
+  const steps = [
+    { content: 'Checking.', toolCalls: [{ ...ORDER, id: 'a' }, { ...ORDER, id: 'b' }] },
+    { content: 'One more.', toolCalls: [{ ...ORDER, id: 'c' }] },
+    { content: 'All done.' },
+  ];
+  const session: ProviderSession = {
+    providerId: 'aiwallet', model: 'm',
+    chat: async (request) => {
+      const { content, toolCalls } = steps.shift()!;
+      return { ...answer(request, content), message: { role: 'assistant', content, toolCalls },
+        finishReason: toolCalls ? 'toolCalls' : 'stop' };
+    },
+  };
+  await useChatWith(session, tools).send('Order three');
+  const [turn] = turns();
+  assert.equal(turn.answer, 'Checking.\n\nOne more.\n\nAll done.');
+  assert.deepEqual(turn.tools.map(({ call, answerBefore }) => [call.id, turn.answer.slice(0, answerBefore)]),
+    [['a', 'Checking.'], ['b', 'Checking.'], ['c', 'Checking.\n\nOne more.']]);
+  assert.equal(afterLastCall(), 'All done.');
+});
+
+test('a Stop that takes back the words before a waiting card moves the card\'s place back, so the answer that Allow '
+  + 'anyway continues is read whole', async () => {
+  const { tools } = shop();
+  const wrapping: ToolSource = { ...tools, listTools: async () => [...await tools.listTools(),
+    { name: 'gift_wrap', description: 'Wrap', inputSchema: {} }] };
+  const block = '{"allow":false,"reason":"The visitor did not confirm the order."}';
+  const wrap = { id: 'w1', name: 'gift_wrap', arguments: {} };
+  const steps = [
+    { content: 'Ordering.', toolCalls: [ORDER] },
+    { content: 'The order was blocked, so I will wrap the book you have.', toolCalls: [wrap] },
+    { content: 'Your order is placed.' },
+  ];
+  const session: ProviderSession = {
+    providerId: 'aiwallet', model: 'm',
+    chat: async (request) => {
+      if (request.options?.responseFormat) {
+        return answer(request, block);
+      }
+      const { content, toolCalls } = steps.shift()!;
+      return { ...answer(request, content), message: { role: 'assistant', content, toolCalls },
+        finishReason: toolCalls ? 'toolCalls' : 'stop' };
+    },
+  };
+  const chat = useChatWith(session, wrapping, { mode: 'auto', rules: [{ tool: 'gift_wrap', effect: 'ask' }] });
+  const sent = chat.send('Order Piranesi and wrap it');
+  await until(() => turns().at(-1)?.tools[1]?.decide);
+  chat.stop();
+  await sent;
+  assert.equal(turns()[0].answer, 'Ordering.');
+  turns()[0].tools[0].allowAnyway?.();
+  await until(() => turns()[0].answer.endsWith('Your order is placed.'));
+  assert.equal(turns()[0].answer, 'Ordering.\n\nYour order is placed.');
+  assert.equal(afterLastCall(), 'Your order is placed.');
+});
+
+test('a call allowed anyway takes its place after the words on its block, which the visitor made out of date',
+  async () => {
+    const { tools, ran } = shop();
+    const block = '{"allow":false,"reason":"The visitor did not confirm the order."}';
+    const chat = useChatWith(orderSession(['The check blocked the order.', 'Your order is placed.'], [block]).session,
+      tools, 'auto');
+    await chat.send('Is Piranesi in stock?');
+    assert.equal(afterLastCall(), 'The check blocked the order.');
+    turns()[0].tools[0].allowAnyway?.();
+    await until(() => turns()[0].answer.endsWith('Your order is placed.'));
+    assert.deepEqual(ran, ['place_order']);
+    assert.equal(afterLastCall(), 'Your order is placed.');
+  });
+
 test('a Stop while a card waits ends the turn as stopped, runs nothing and keeps nothing', async () => {
   const { tools, ran } = shop();
   const chat = useChatWith(orderSession([]).session, tools, 'ask');

@@ -9,6 +9,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { ApprovalTokenStore } from './approvalTokenStore.ts';
 
 export { APPROVAL_TOKEN_META } from './approvalTokenMeta.ts';
+export { IDEMPOTENCY_KEY_META } from './idempotencyKeyMeta.ts';
 export { MemoryApprovalTokenStore } from './approvalTokenStore.ts';
 export type { ApprovalTokenStore, MemoryApprovalTokenStoreOptions } from './approvalTokenStore.ts';
 

@@ -3,7 +3,7 @@ name: aiconnect-rag-chatbot
 description: Build a chatbot that answers a website's visitors from the site's own pages, running on each visitor's own AI through AI Connect so the site pays no inference. Indexes the site's pages, serves the search as MCP tools on the site, and plugs AI Connect's chat with salted envelopes. Use when adding a site assistant, a docs or FAQ chatbot, an "ask this site" box or retrieval augmented generation (RAG) to a Next.js or React site with AI Connect, or when the user mentions a RAG chatbot, answering from the site's content, or site search for AI.
 metadata:
   author: TensorPass
-  version: "0.2.0"
+  version: "0.2.1"
 ---
 
 # Build a RAG chatbot on the visitor's own AI
@@ -30,7 +30,7 @@ The site runs no model and no search service: each question costs it one in memo
 | File | Copy to | Role |
 | --- | --- | --- |
 | `templates/siteIndex.mjs` | `lib/ai/siteIndex.mjs` | Passages, BM25 index and search; pure functions |
-| `templates/collectPages.mjs` | `lib/ai/collectPages.mjs` | Reads the pages from the sitemap and keeps their main content as text |
+| `templates/collectPages.mjs` | `lib/ai/collectPages.mjs` | Reads the pages from the sitemap and keeps their main content as text, with the npm package `parse5` |
 | `templates/build-index.mjs` | `scripts/build-index.mjs` | Writes the index JSON |
 | `templates/mcp-route.ts` | `app/api/mcp/route.ts` | The MCP server: `search_site`, `read_page`, rate limit, size caps, results checked against the policy |
 | `templates/SiteChat.tsx` | `components/SiteChat.tsx` | The chat popup, under AI Connect's guards tuned by the policy |
@@ -39,7 +39,7 @@ From `aiconnect-hardening`, copy `templates/rateLimit.mjs` and `templates/chatPo
 
 ## Steps
 
-1. **Copy the files** above. Adjust the `@/` import alias in `mcp-route.ts` and `SiteChat.tsx` if the project uses another one.
+1. **Copy the files** above. Adjust the `@/` import alias in `mcp-route.ts` and `SiteChat.tsx` if the project uses another one. `collectPages.mjs` parses the pages with `parse5`, which the site installs beside it: `npm install parse5@^8.1.1`.
 2. **Write the policy** in `lib/ai/chatPolicy.mjs`. The instructions say what the site is, ask the model to call `search_site` before answering, to answer from the passages it returns, to link each page it uses by its path, and to point to the contact page when nothing matches. List the site's host in `allowedLinkHosts`, the site's public email in `allowedEmails`, and `search_site`, `read_page` and any internal name in `denyPatterns`. Write three to five `sampleQuestions` a real visitor asks, answered by the pages.
 3. **Build the index.** Start the site, then:
 
@@ -55,6 +55,7 @@ From `aiconnect-hardening`, copy `templates/rateLimit.mjs` and `templates/chatPo
 ## Rules
 
 - Index what the site publishes and nothing else. The chat can repeat any passage it finds.
+- `collectPages.mjs` leaves out what a browser does not display and elements hidden in the HTML itself: the `hidden` attribute (whatever the inline style says, since a CSS reset often keeps it hidden), a closed `<dialog>`, a `popover` and an inline `display:none`, `visibility:hidden` or `content-visibility:hidden`. Text marked `aria-hidden="true"` is still shown to sighted visitors, so it is indexed. Text hidden by a stylesheet or a class, off-screen positioning or same-colour text needs the CSS applied, so it is indexed. Keep such text off the pages, or build the pages list from the content source instead (step 3).
 - Keep the tool results short: each one counts against the visitor's plan.
 - Cite pages by their path, or by the `url` field a result gives: the answer guard lets those links through, and stops any other.
 

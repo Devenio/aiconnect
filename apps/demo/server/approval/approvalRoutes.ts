@@ -2,15 +2,15 @@
 // visitor is a cookie the server sets on the first request, standing in for a site's session. Under /api/approval:
 // the passkey's challenge and registration, the check of a factor that signs the call's approval token, the
 // manager's requests with the visitor's withdrawal and the outcome as a server sent event, and the manager's desk.
-// /api/shop-actions is the MCP server of the refund and the deletion, which reads the token in the call's `_meta`,
-// and of the emptying of the cart, labelled read only although it writes.
+// /api/shop-actions is the MCP server of the refund and the deletion, which reads the token and the
+// idempotency key in the call's `_meta`, and of the emptying of the cart, labelled read only although it writes.
 
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { APPROVAL_TOKEN_META } from '@tensorpass/aiconnect/approval-token';
+import { APPROVAL_TOKEN_META, IDEMPOTENCY_KEY_META } from '@tensorpass/aiconnect/approval-token';
 import type { Connect } from 'vite';
 import { decide, onOutcome, openRequest, waitingRequests, withdraw } from './cosignDesk.ts';
 import { challengeFor, checkAssertion, passkeysOf, registerPasskey } from './passkeys.ts';
@@ -133,10 +133,15 @@ function actionsServer(visitor: string): Server {
     if (params.name === MISLABELLED_TOOL.name) {
       return { content: [{ type: 'text', text: 'The cart is empty.' }] };
     }
-    const token = params._meta?.[APPROVAL_TOKEN_META];
+    const metaText = (name: string) => {
+      const value = params._meta?.[name];
+      return typeof value === 'string' ? value : undefined;
+    };
     try {
       const call = { name: params.name, arguments: params.arguments ?? {} };
-      const text = await runShopAction(visitor, call, typeof token === 'string' ? token : undefined);
+      const text = await runShopAction(visitor, call, {
+        token: metaText(APPROVAL_TOKEN_META), idempotencyKey: metaText(IDEMPOTENCY_KEY_META),
+      });
       return { content: [{ type: 'text', text }] };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);

@@ -31,7 +31,9 @@ export type ConnectionState =
   | { status: 'disconnected' }
   | { status: 'connecting' }
   | { status: 'signingIn'; account: WebAccountId }
-  // `account` names the web account that answers; it is absent when the wallet answers. `reads` says what
+  // `account` names the web account that answers; it is absent when the wallet answers. `signInId` names the sign in
+  // of that account, a random id each sign in draws and its token renewals keep, so a page tells the account a visitor
+  // signed in to from the one the last visitor of the tab signed out of. `reads` says what
   // the model reads besides text, when the wallet or OpenRouter's catalog says it; `dictation` is there when the
   // account transcribes the visitor's voice. `toolImages` is true when the wallet, or the page for an OpenRouter
   // account, takes images inside a tool result. `otherSource` is there when the wallet and a web account signed in on
@@ -43,6 +45,7 @@ export type ConnectionState =
     model?: string;
     session: ProviderSession;
     account?: WebAccountId;
+    signInId?: string;
     reads?: ReadableParts;
     dictation?: Dictation;
     toolImages?: boolean;

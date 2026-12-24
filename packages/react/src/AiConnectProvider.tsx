@@ -1,6 +1,8 @@
 // Holds the AiConnect client for a React tree, the copy of the connect window and of the interface
 // modules in the page's language, and renders the connect window when it is open. It supplies
-// ModuleCopyContext, where the modules' conversation parts read their copy.
+// ModuleCopyContext, where the modules' conversation parts read their copy. It also forgets the conversations the
+// tab kept for a web sign in that ended, on whichever page sees it end, whatever chat the page shows
+// (savedConversation.ts).
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { ReactNode } from 'react';
@@ -9,6 +11,7 @@ import { ConnectModal } from './ConnectModal.tsx';
 import { builtInFailureMessages, builtInMessages, failureCopyOf } from './messages.ts';
 import type { FailureMessages, Locale, ModuleMessages, PickerMessages } from './messages.ts';
 import { ModuleCopyContext, moduleCopyOf } from './ModuleCopyContext.ts';
+import { forgetEndedSignIns } from './savedConversation.ts';
 import { builtInWebMessages, webCopyOf } from './webAccountMessages.ts';
 import type { WebAccountMessages } from './webAccountMessages.ts';
 
@@ -61,6 +64,14 @@ export function AiConnectProvider(props: AiConnectProviderProps) {
       setPickerOpen(false);
     }
   }), [client]);
+
+  // Forgets the tab's conversations of a web sign in that ended: signed out on this page or in another tab, ended by
+  // its provider, or replaced by another sign in. A page that loads after it ended reads the state it starts with.
+  useEffect(() => {
+    const forgetEnded = (next: ConnectionState) => forgetEndedSignIns(next, client.webAccounts);
+    forgetEnded(client.state);
+    return client.subscribe(forgetEnded);
+  }, [client]);
 
   // The copy's locale is a code the modules ship, English for any other, so the picker, the web accounts and the
   // failures read their words in the same language as the modules.

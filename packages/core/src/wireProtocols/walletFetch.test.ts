@@ -194,6 +194,65 @@ test('a type, a role or a mode that is not a text answers 400 naming the field, 
     assert.equal(connected, 0);
   });
 
+// The count of choices or candidates is compared with 1 before it is read as a number, and a value that cannot
+// become a number threw a TypeError in the comparison, a 500 the SDKs try again (#1028). A number above 1, written as a
+// number or as a text of digits, keeps the refusal of several choices or candidates per request.
+test('a count that is not a number answers 400 naming the field, without connecting', async () => {
+  let connected = 0;
+  const walletFetch = createWalletFetch(async () => {
+    connected += 1;
+    throw new Error('should not connect');
+  });
+  const [chat, , , gemini] = PROTOCOL_ENDPOINTS;
+  const cases: [typeof PROTOCOL_ENDPOINTS[number], string, string, unknown[], unknown[],
+    (value: unknown) => Record<string, unknown>][] = [
+      [chat, 'n', 'several choices per request', [{ toString: null }, 'abc', '1.5', true, [2]], [2, '2'],
+        (n) => ({ messages: [{ role: 'user', content: 'Hi' }], n })],
+      [gemini, 'generationConfig.candidateCount', 'several candidates per request',
+        [{ toString: null }, 'abc', '1.5', true, [2]], [2, '2'],
+        (candidateCount) => ({
+          contents: [{ role: 'user', parts: [{ text: 'Hi' }] }], generationConfig: { candidateCount },
+        })],
+    ];
+  for (const [endpoint, field, several, refused, severalValues, body] of cases) {
+    for (const value of refused) {
+      const response = await walletFetch(endpoint.url, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body(value)),
+      });
+      assert.equal(response.status, 400, `${field} holding ${JSON.stringify(value)}`);
+      const payload = await response.json() as { error: { message: string } };
+      assert.equal(payload.error.message, `The field ${field} of the request is not a number`);
+    }
+    for (const value of severalValues) {
+      const response = await walletFetch(endpoint.url, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body(value)),
+      });
+      assert.equal(response.status, 400, `${field} holding ${JSON.stringify(value)}`);
+      const payload = await response.json() as { error: { message: string } };
+      assert.equal(payload.error.message, `AI Wallet does not take ${several}`);
+    }
+  }
+  assert.equal(connected, 0);
+});
+
+// Google's JSON format lets an int32 be a number or a text of digits, and an app may write the n of a chat completion
+// the same way. A count of "1" asks for one answer, so the request gets it.
+test('a count of one written as a text of digits is answered in chat completions and in Gemini', async () => {
+  const [chat, , , gemini] = PROTOCOL_ENDPOINTS;
+  const requests: [string, Record<string, unknown>][] = [
+    [chat.url, { messages: [{ role: 'user', content: 'Hi' }], n: '1' }],
+    [gemini.url, { contents: [{ role: 'user', parts: [{ text: 'Hi' }] }], generationConfig: { candidateCount: '1' } }],
+  ];
+  for (const [url, body] of requests) {
+    const wallet = approvingWallet();
+    const asked = wallet.fetch(url, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    wallet.approve();
+    assert.equal((await asked).status, 200, url);
+  }
+});
+
 test('the OpenAI SDK fails on attempt 1 with BadRequestError instead of retrying a malformed request', async () => {
   let attempts = 0;
   const walletFetch = createWalletFetch(async () => {

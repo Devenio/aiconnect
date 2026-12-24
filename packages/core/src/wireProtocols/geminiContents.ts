@@ -23,8 +23,8 @@ import { WalletRequestError } from '../walletProvider.ts';
 import type { EventWriter } from './eventStream.ts';
 import type { WalletAnswer } from './walletAnswer.ts';
 import {
-  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalText, refuseUnlistedFields,
-  toolResultContent, unsupported, userContent,
+  allowedToolUse, EMPTY_PARAMETERS, filePart, invalidField, LOGPROBS, objectList, optionalNumber, optionalText,
+  refuseUnlistedFields, toolResultContent, unsupported, userContent,
 } from './wireProtocol.ts';
 import type { AnswerContext, RequestFields, ToolMode, ToolUse, WireProtocol, WireRequest } from './wireProtocol.ts';
 
@@ -77,6 +77,8 @@ interface Reading {
   messages: ChatMessage[];
   open: ToolCall[];
   calls: number;
+  // Every call id the app gave, which a call without one never takes.
+  given: Set<string | undefined>;
 }
 
 const FINISH_REASONS: Record<FinishReason, string> = {
@@ -159,16 +161,60 @@ function jsonSchemaOf(schema: JsonSchema): JsonSchema {
     converted.enum = [...converted.enum, null];
   }
   if (schema.properties) {
-    const properties = Object.entries(schema.properties as Record<string, JsonSchema>);
-    converted.properties = Object.fromEntries(properties.map(([name, value]) => [name, jsonSchemaOf(value)]));
+    const properties = Object.entries(schema.properties as Record<string, JsonSchema | null>);
+    converted.properties = Object.fromEntries(properties.map(([name, value]) => [name, jsonSchemaOf(value ?? {})]));
   }
   if (schema.items) {
-    converted.items = jsonSchemaOf(schema.items as JsonSchema);
+    converted.items = Array.isArray(schema.items)
+      ? schema.items.map((item) => jsonSchemaOf(item as JsonSchema))
+      : jsonSchemaOf(schema.items as JsonSchema);
   }
   if (Array.isArray(schema.anyOf)) {
     converted.anyOf = (schema.anyOf as JsonSchema[]).map(jsonSchemaOf);
   }
   return converted;
+}
+
+const isAbsent = (value: unknown): value is null | undefined => value === undefined || value === null;
+
+function isObject(value: unknown): value is JsonSchema {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+// The schema the app wrote at `field`, once every place `jsonSchemaOf` reads a schema holds an object: the schema
+// itself, each of its properties, its items and each entry of its anyOf. Anything else is the app's mistake, answered
+// with a 400 that names where it is. Converted, a string would spread into its characters, and a number, a boolean or a
+// list would become `{}`, a schema that takes any value. A property that is null passes, since Google's API takes it,
+// and is converted as a schema with no constraint.
+function checkedSchema(schema: unknown, field: string): JsonSchema {
+  if (!isObject(schema)) {
+    throw invalidField(field, 'an object');
+  }
+  const { properties, items, anyOf } = schema;
+  if (!isAbsent(properties)) {
+    if (!isObject(properties)) {
+      throw invalidField(`${field}.properties`, 'an object');
+    }
+    for (const [name, property] of Object.entries(properties)) {
+      if (property !== null) {
+        checkedSchema(property, `${field}.properties.${name}`);
+      }
+    }
+  }
+  if (Array.isArray(items)) {
+    items.forEach((item, index) => checkedSchema(item, `${field}.items.${index}`));
+  } else if (!isAbsent(items)) {
+    checkedSchema(items, `${field}.items`);
+  }
+  if (Array.isArray(anyOf)) {
+    anyOf.forEach((entry, index) => checkedSchema(entry, `${field}.anyOf.${index}`));
+  }
+  return schema;
+}
+
+// The schema at `field` checked and converted, or undefined when the app left it out or sent null.
+function schemaAt(schema: unknown, field: string): JsonSchema | undefined {
+  return isAbsent(schema) ? undefined : jsonSchemaOf(checkedSchema(schema, field));
 }
 
 // An image, or a PDF or a text file given inline. A file Gemini fetches by its address is an image.
@@ -209,11 +255,20 @@ function partOf(part: WirePart): ContentPart {
   throw unsupported(`the ${Object.keys(part).join(', ')} part`);
 }
 
+// The id of a call the app sent without one: its place among the conversation's calls, or the next number whose id no
+// other call was given. A call that shared an id with another took the other's result.
+function newCallId(reading: Reading): string {
+  while (reading.given.has(`call_${reading.calls}`)) {
+    reading.calls += 1;
+  }
+  return `call_${reading.calls}`;
+}
+
 function readModel(reading: Reading, parts: WirePart[]): void {
   const toolCalls: ToolCall[] = parts.filter((part) => part.functionCall).map((part) => {
     const { id, name, args } = part.functionCall!;
     reading.calls += 1;
-    return { id: id ?? `call_${reading.calls}`, name, arguments: args ?? {} };
+    return { id: id ?? newCallId(reading), name, arguments: args ?? {} };
   });
   reading.open.push(...toolCalls);
   const content = textOf(parts.filter((part) => !part.functionCall).map(partOf));
@@ -300,14 +355,16 @@ function turns(contents: WireContent[]): WireContent[] {
 
 // Thought parts hold the provider's own reasoning, which another account cannot read.
 function readMessages(body: GenerateBody): ChatMessage[] {
-  const reading: Reading = { messages: [], open: [], calls: 0 };
+  const contents = turns(objectList(body.contents, 'contents'));
+  const given = new Set(contents.flatMap(({ parts }) => (parts ?? []).map((part) => part.functionCall?.id)));
+  const reading: Reading = { messages: [], open: [], calls: 0, given };
   const system = typeof body.systemInstruction === 'string'
     ? body.systemInstruction
     : instructionsText(objectList(body.systemInstruction?.parts, 'parts').map(partOf));
   if (system) {
     reading.messages.push({ role: 'system', content: system });
   }
-  for (const content of turns(objectList(body.contents, 'contents'))) {
+  for (const content of contents) {
     const parts = objectList(content.parts, 'parts').filter((part) => !part.thought);
     if (content.role === 'model') {
       readModel(reading, parts);
@@ -330,7 +387,8 @@ function readTools(tools: GenerateBody['tools']): ToolDefinition[] | undefined {
     return declarations.map(({ name, description, parameters, parametersJsonSchema }) => ({
       name,
       description: description ?? '',
-      inputSchema: parametersJsonSchema ?? (parameters ? jsonSchemaOf(parameters) : EMPTY_PARAMETERS),
+      inputSchema: parametersJsonSchema ?? schemaAt(parameters, 'tools.functionDeclarations.parameters')
+        ?? EMPTY_PARAMETERS,
     }));
   });
 }
@@ -361,6 +419,19 @@ function readToolUse(body: GenerateBody): ToolUse {
 // would answer in free text and the app could not tell, so it is refused; the same enum in a JSON schema is taken.
 const ANSWER_TYPES = new Set(['text/plain', 'application/json']);
 
+// The texts of a list the request holds, none when the field is missing or null. Any other value is the app's
+// mistake: a string has no find, so it would throw a TypeError, a 500 the SDKs try again, instead of the 400 that
+// names the field.
+function textList(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) {
+    return [];
+  }
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw invalidField(field, 'a list of texts');
+  }
+  return value;
+}
+
 // The single check of a request's fields: the generation settings the wallet cannot honour, each refused with a 400
 // where the answer would come back without what it asks, then the fields no list holds. The checks of a value come
 // first, since their message says what to ask instead.
@@ -369,11 +440,12 @@ function refuseUntakenConfig(raw: Record<string, unknown>): void {
   if (generation.responseLogprobs) {
     throw unsupported(LOGPROBS);
   }
-  if ((generation.candidateCount ?? 1) > 1) {
+  if ((optionalNumber(generation.candidateCount, 'generationConfig.candidateCount') ?? 1) > 1) {
     throw unsupported('several candidates per request');
   }
   // The wallet answers in text: an image or audio answer would come back as text, without its data.
-  const media = generation.responseModalities?.find((modality) => !TEXT_MODALITIES.has(modality));
+  const media = textList(generation.responseModalities, 'generationConfig.responseModalities')
+    .find((modality) => !TEXT_MODALITIES.has(modality));
   if (media) {
     throw unsupported(`answers in ${media.toLowerCase()}; ask for TEXT only`);
   }
@@ -390,7 +462,7 @@ function read(raw: Record<string, unknown>, url: URL): WireRequest {
   const body = raw as GenerateBody;
   const generation = body.generationConfig ?? {};
   const { responseJsonSchema, responseSchema } = generation;
-  const schema = responseJsonSchema ?? (responseSchema ? jsonSchemaOf(responseSchema) : undefined);
+  const schema = responseJsonSchema ?? schemaAt(responseSchema, 'generationConfig.responseSchema');
   const json = generation.responseMimeType === 'application/json';
   const { tools, toolChoice } = readToolUse(body);
   return {

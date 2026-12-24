@@ -3,9 +3,11 @@
 // approval. Every form answers with the shop's tools served from memory, the catalog's search and the order, under the
 // shop's guards, draws the books an answer names as the shop's own cards, and shows an order that waits for the
 // visitor as the book's card with its copies. With a second factor picked, the shop adds its refund behind that factor
-// and its deletion behind the store manager (secondFactor/secondFactorPolicy.ts).
+// and its deletion behind the store manager (secondFactor/secondFactorPolicy.ts). With `activity` in the address, a
+// page the bar leaves stays in a hidden Activity, as Next.js keeps the pages a visitor left with Cache Components, and
+// the bar shows it again as React kept it, its conversation in memory.
 
-import { useEffect, useMemo, useState } from 'react';
+import { Activity, useEffect, useMemo, useState } from 'react';
 import type { AiConnect, ApprovalSetting } from '@tensorpass/aiconnect';
 import {
   AiChatInline, AiChatPage, AiChatPanel, AiChatPopup, AiConnectProvider, AiSearch, builtInModuleMessages,
@@ -98,22 +100,44 @@ function ShopPage({ settings, copy }: ShopPageProps) {
   );
 }
 
+// The page a choice of the bar builds anew: its form, its mode of approval and its second factor.
+const pageOf = ({ form, approval, factor }: PlaygroundSettings) => `${form}:${approval}:${factor}`;
+
+// With `activity` in the address, the pages the bar left, each with the settings it had, and `leave`, which the bar
+// calls as it goes from one page to another. Without it, a page the bar leaves unmounts.
+function useLeftPages() {
+  const [keeps] = useState(() => new URLSearchParams(window.location.search).has('activity'));
+  const [left, setLeft] = useState<PlaygroundSettings[]>([]);
+  const leave = (from: PlaygroundSettings, to: PlaygroundSettings) => {
+    if (keeps && pageOf(from) !== pageOf(to)) {
+      setLeft((pages) => [...pages.filter((page) => ![pageOf(from), pageOf(to)].includes(pageOf(page))), from]);
+    }
+  };
+  return { left, leave };
+}
+
 export function ModulesPlayground({ client }: { client: AiConnect }) {
   const [settings, setSettings] = useState(() => readSettings(window.location.search));
   usePageLanguage(settings);
+  const { left, leave } = useLeftPages();
   const change = (next: Partial<PlaygroundSettings>) => {
     const merged = { ...settings, ...next };
+    leave(settings, merged);
     setSettings(merged);
     // The address keeps its fragment, its history state and every parameter the playground does not write (#867).
     const { search, hash } = window.location;
     window.history.replaceState(window.history.state, '', `${settingsSearch(merged, search)}${hash}`);
   };
+  const copy = SHOP_COPY[settings.lang];
   return (
     <div className="shop">
       <AiConnectProvider client={client} locale={settings.lang}>
         <PlaygroundBar settings={settings} onChange={change} />
-        <ShopPage key={`${settings.form}:${settings.approval}:${settings.factor}`} settings={settings}
-          copy={SHOP_COPY[settings.lang]} />
+        {[...left, settings].map((page) => (
+          <Activity key={pageOf(page)} mode={page === settings ? 'visible' : 'hidden'}>
+            <ShopPage settings={{ ...page, lang: settings.lang, theme: settings.theme }} copy={copy} />
+          </Activity>
+        ))}
       </AiConnectProvider>
     </div>
   );

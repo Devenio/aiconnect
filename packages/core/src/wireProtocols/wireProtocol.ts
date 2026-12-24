@@ -109,6 +109,23 @@ export function optionalText(value: unknown, field: string): string | undefined 
   return value;
 }
 
+// A number the request may leave out, none when the field is missing or null. A whole number written as a text, such as
+// "1", is read as that number, as Google's JSON format lets an app write it. Any other value is refused with the 400
+// that names the field: compared with a number, a value that cannot become one threw a TypeError, a 500 the SDKs try
+// again.
+export function optionalNumber(value: unknown, field: string): number | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value)) {
+    return Number(value);
+  }
+  if (typeof value !== 'number') {
+    throw invalidField(field, 'a number');
+  }
+  return value;
+}
+
 function isObject(value: unknown): boolean {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -137,6 +154,16 @@ export function objectField<T>(value: T | null | undefined, field: string): T | 
     throw invalidField(field, 'an object');
   }
   return value;
+}
+
+// The object a field must hold, where a missing one is refused too: a `json_schema` format without its schema read as
+// plain JSON, and the app got a 200 in a shape it did not ask for.
+export function requiredObject<T>(value: T | null | undefined, field: string): T {
+  const object = objectField(value, field);
+  if (object === undefined) {
+    throw invalidField(field, 'an object');
+  }
+  return object;
 }
 
 // A tool choice that names no tool: the mode a list of allowed tools comes with.

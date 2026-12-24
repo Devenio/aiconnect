@@ -16,6 +16,7 @@ The commit you reviewed.
 The commands you ran, such as npm test, npm run lint or npm run e2e, and the lines they printed.
 What you tested by hand, on the demo or on a site of your own, and how.
 The regressions you looked for and what you found, such as another module, another wire format or the wallet protocol.
+The AI models that helped write this review, each in full with its version, such as Claude Opus 5.5, or none.
 -->
 
 ## Direction review
@@ -26,4 +27,5 @@ The rule of the direction of the project the pull request follows, by its number
 Your arguments: why the change follows that rule and breaks none of the others.
 For a new option or a new public API: who needs it, and why the existing behaviour or an existing message cannot carry it.
 For a roadmap step: the issue of the step, and how each part of the change matches its design.
+The AI models that helped write this review, each in full with its version, such as Claude Opus 5.5, or none.
 -->

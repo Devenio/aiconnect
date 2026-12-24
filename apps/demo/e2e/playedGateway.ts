@@ -1,7 +1,8 @@
 // TensorPass's gateway as the demo's end to end tests play it, with a visitor who signed in with TensorPass on an
 // earlier visit. The gateway answers each route's preflight, reports the plan the test turns on, and streams the
 // played model's answer, which a test can hold until it lets the answer go, or fails the chat or the plans' read. A
-// test that plays a whole conversation gives `script`, which answers each request with text or tool calls.
+// test that plays a whole conversation gives `script`, which answers each request with text or tool calls, and a
+// test that signs in on the page turns on `signIn`. The free answers' routes play a visitor signed in to nothing.
 
 import type { BrowserContext, Page, Route } from '@playwright/test';
 
@@ -46,6 +47,9 @@ export interface PlayedPlan {
   plansFail?: boolean;
   // Answers each request in place of `answer`.
   script?: (request: PlayedRequest) => PlayedAnswer;
+  // The sign in page sends the popup back to the site with a code at once, as TensorPass does once the visitor
+  // approves, and the code becomes a credential.
+  signIn?: boolean;
 }
 
 export interface PlayedGateway {
@@ -70,12 +74,23 @@ function streamedCalls({ text, calls }: { text?: string; calls: PlayedCall[] }):
   return `${opening}${event({ tool_calls: toolCalls }, 'tool_calls')}data: [DONE]\n\n`;
 }
 
-function scripted(route: Route, plan: PlayedPlan): string {
-  const answer = plan.script!(route.request().postDataJSON() as PlayedRequest);
+function scripted(route: Route, script: (request: PlayedRequest) => PlayedAnswer): string {
+  const answer = script(route.request().postDataJSON() as PlayedRequest);
   return typeof answer === 'string' ? streamed(answer) : streamedCalls(answer);
 }
 
 const SERVER_ERROR = { error: { type: 'server_error', message: 'The gateway failed.' } };
+const TOKENS = { access_token: 'tpp-played', token_type: 'Bearer', expires_in: 900, refresh_token: 'tpr-1',
+  scope: 'chat' };
+
+// The sign in page, which sends the popup back to the address the site gave with the site's state and a code.
+function approvedSignIn(address: string): string {
+  const url = new URL(address);
+  const back = new URL(url.searchParams.get('redirect_uri')!);
+  back.searchParams.set('state', url.searchParams.get('state')!);
+  back.searchParams.set('code', 'c2');
+  return `<!doctype html><title>Sign in</title><script>location.replace(${JSON.stringify(back.toString())});</script>`;
+}
 
 function answerChat(route: Route, plan: PlayedPlan) {
   if (plan.chatFails) {
@@ -87,7 +102,7 @@ function answerChat(route: Route, plan: PlayedPlan) {
   }
   return route.fulfill({
     headers: { ...CORS, 'content-type': 'text/event-stream' },
-    body: plan.script ? scripted(route, plan) : streamed(plan.answer ?? 'Try Piranesi.'),
+    body: plan.script ? scripted(route, plan.script) : streamed(plan.answer ?? 'Try Piranesi.'),
   });
 }
 
@@ -104,6 +119,12 @@ function answerPlanRoute(route: Route, plan: PlayedPlan) {
   }
   if (pathname === '/billing') {
     return route.fulfill({ contentType: 'text/html', body: '<title>TensorPass billing</title>' });
+  }
+  if (plan.signIn && pathname === '/signin') {
+    return route.fulfill({ contentType: 'text/html', body: approvedSignIn(route.request().url()) });
+  }
+  if (plan.signIn && pathname === '/oauth/token') {
+    return route.fulfill({ headers: CORS, json: TOKENS });
   }
   return route.fulfill({ headers: CORS, json: {} });
 }
@@ -153,6 +174,8 @@ export async function signedIn(page: Page) {
 export interface PlayedFree {
   left: number;
   answer?: string;
+  // Answers each request in place of `answer`, as `PlayedPlan.script` does.
+  script?: (request: PlayedRequest) => PlayedAnswer;
   busy?: boolean;
   // The requests the gateway received, by path.
   calls?: string[];
@@ -205,7 +228,7 @@ async function answerFree(route: Route, free: PlayedFree) {
   free.left -= 1;
   return route.fulfill({
     headers: { ...FREE_CORS, 'content-type': 'text/event-stream', 'x-tensorpass-free-left': String(free.left) },
-    body: streamed(free.answer ?? 'Try Piranesi.'),
+    body: free.script ? scripted(route, free.script) : streamed(free.answer ?? 'Try Piranesi.'),
   });
 }
 

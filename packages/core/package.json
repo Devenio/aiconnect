@@ -1,6 +1,6 @@
 {
   "name": "@tensorpass/aiconnect",
-  "version": "0.1.26",
+  "version": "0.1.27",
   "description": "Headless SDK: connect a visitor's own AI account and run the site's tools with it.",
   "keywords": [
     "ai",

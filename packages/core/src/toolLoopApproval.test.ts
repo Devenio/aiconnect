@@ -431,6 +431,29 @@ test('a kind approved for the conversation runs its later calls with no card, in
   assert.equal(ran.length, 3);
 });
 
+test('after approving a kind, each order in the same answer still follows the site rules for its total', async () => {
+  const { tools, ran } = bookshop();
+  const order = (id: string, total: number): ToolCall => ({ id, name: 'place_order', arguments: { total } });
+  const { session, requests } = playedSession([
+    calling(order('a', 20), order('b', 101), order('c', 501), order('d', 100)), says('Done.'),
+  ]);
+  // Answer even unexpected cards so a regression fails the assertion instead of waiting for a timeout.
+  const { approval, cards } = answering({
+    mode: 'ask',
+    rules: [
+      { tool: 'place_order', when: (args) => Number(args.total) > 500, effect: 'deny' },
+      { tool: 'place_order', when: (args) => Number(args.total) > 100, effect: 'ask' },
+    ],
+  }, ['approveKind', 'decline', 'decline', 'decline']);
+  await runConversation({ session, tools, messages: QUESTION, approval });
+  assert.deepEqual(cards.map(({ call, reason }) => [call.id, reason]), [['a', 'mode'], ['b', 'rule']]);
+  assert.deepEqual(ran, [{ name: 'place_order', total: 20 }, { name: 'place_order', total: 100 }]);
+  const results = requests[1].messages.filter((message) => message.role === 'tool');
+  assert.deepEqual(results.map((result) => [result.toolCallId, result.content]), [
+    ['a', 'place_order done'], ['b', DECLINED], ['c', DENIED], ['d', 'place_order done'],
+  ]);
+});
+
 test('a read only tool runs with no card and no classifier', async () => {
   const { tools, ran } = bookshop();
   const search = { id: 's1', name: 'search_books', arguments: {} };

@@ -193,11 +193,15 @@ export interface ToolCallOptions {
   // The id of the model's call, which the conversation loop passes on every call. A source that runs the call as a task
   // its server keeps (MCP Tasks) records the task under it, so `resume` finds the task again once the page loaded.
   callId?: string;
+  // The id of the conversation the call belongs to, which the loop passes when the conversation has one
+  // (`ConversationOptions.conversationId`). A call id is unique within one conversation alone, so a source records a
+  // task under both, and the task of one conversation never answers a call of another.
+  conversationId?: string;
 }
 
-// What resuming a call receives: as for a call, `signal` aborts when the visitor stops the answer, and `images` says
-// the model reads images in a tool result.
-export type ToolResumeOptions = Pick<ToolCallOptions, 'signal' | 'images'>;
+// What resuming a call receives: as for a call, `signal` aborts when the visitor stops the answer, `images` says
+// the model reads images in a tool result, and `conversationId` names the conversation of the call.
+export type ToolResumeOptions = Pick<ToolCallOptions, 'signal' | 'images' | 'conversationId'>;
 
 // What a reading of the tool catalog receives. `signal` aborts when the visitor stops the answer while the
 // catalog loads: a source that passes it to its request cancels the reading, and the conversation stops waiting

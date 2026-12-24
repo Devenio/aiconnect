@@ -19,7 +19,8 @@ test('a credential is kept under one key of the site\'s storage and removed at s
   const storage = mapStorage();
   const store = new WebAccountStore(storage);
   store.save({ account: 'openrouter', key: 'sk-or-1' });
-  assert.deepEqual(JSON.parse(storage.values.get(WEB_ACCOUNT_KEY)!), { account: 'openrouter', key: 'sk-or-1' });
+  assert.deepEqual(JSON.parse(storage.values.get(WEB_ACCOUNT_KEY)!),
+    { account: 'openrouter', key: 'sk-or-1', signInId: store.signInId() });
   assert.deepEqual(new WebAccountStore(storage).read(), { account: 'openrouter', key: 'sk-or-1' });
   store.save(PLAN);
   assert.deepEqual(store.read(), PLAN);
@@ -82,4 +83,78 @@ test('the choice of the web account over the wallet is kept for the site, and a 
   store.forget();
   assert.equal(store.chosen(), false);
   assert.equal(storage.values.size, 0);
+});
+
+test('each sign in stores its credential under an id of its own, which a renewal keeps and a sign out ends', () => {
+  const storage = mapStorage();
+  const store = new WebAccountStore(storage);
+  assert.equal(store.signInId(), null);
+  store.save(PLAN);
+  const first = store.signInId();
+  assert.match(first ?? '', /^[\w-]{22}$/);
+  assert.equal(new WebAccountStore(storage).signInId(), first, 'every tab reads the same id');
+  store.renew({ ...PLAN, accessToken: 'tpp-2', refreshToken: 'tpr-2', expiresAt: 9 });
+  assert.equal(store.signInId(), first, 'a renewal goes on with the same sign in');
+  assert.equal(store.read()?.account === 'tensorpass' && store.read()?.refreshToken, 'tpr-2');
+  store.forget();
+  assert.equal(store.signInId(), null);
+  store.save(PLAN);
+  assert.notEqual(store.signInId(), first, 'the next sign in, even with the same credential, is another one');
+});
+
+test('a credential stored before sign ins had an id gets one, written back so every later read gives it', () => {
+  const storage = mapStorage();
+  storage.values.set(WEB_ACCOUNT_KEY, '{"account":"openrouter","key":"sk-or-1"}');
+  const store = new WebAccountStore(storage);
+  const given = store.signInId();
+  assert.match(given ?? '', /^[\w-]{22}$/);
+  assert.equal((JSON.parse(storage.values.get(WEB_ACCOUNT_KEY)!) as { signInId: string }).signInId, given);
+  assert.equal(new WebAccountStore(storage).signInId(), given);
+  assert.deepEqual(store.read(), { account: 'openrouter', key: 'sk-or-1' });
+});
+
+test('a browser that refuses storage keeps the sign in\'s id with the credential, for the page alone', () => {
+  const store = new WebAccountStore(null);
+  store.save({ account: 'openrouter', key: 'sk-or-2' });
+  const first = store.signInId();
+  assert.equal(store.signInId(), first);
+  store.save({ account: 'openrouter', key: 'sk-or-3' });
+  assert.notEqual(store.signInId(), first);
+});
+
+// A storage with no room left keeps what it holds, which another tab still changes, and refuses every write. On main
+// at e699fdb, 24 December 2026, the first refused write left the page reading its own copy of the credential, so a
+// sign out in another tab did not end the sign in on this page.
+function fill(storage: KeyValueStorage): void {
+  storage.setItem = () => {
+    throw new DOMException('The quota has been exceeded.', 'QuotaExceededError');
+  };
+}
+
+test('a full storage that refuses the id of a credential 0.1.26 stored still shows a sign out in another tab', () => {
+  const storage = mapStorage();
+  storage.values.set(WEB_ACCOUNT_KEY, '{"account":"openrouter","key":"sk-or-1"}');
+  fill(storage);
+  const store = new WebAccountStore(storage);
+  const given = store.signInId();
+  assert.match(given ?? '', /^[\w-]{22}$/);
+  assert.equal(store.signInId(), given, 'the page keeps the id the storage refused');
+  assert.deepEqual(store.read(), { account: 'openrouter', key: 'sk-or-1' });
+  storage.values.delete(WEB_ACCOUNT_KEY);
+  assert.equal(store.read(), null);
+  assert.equal(store.signInId(), null);
+});
+
+test('a TensorPass renewal a full storage refuses goes on in the page until another tab changes the storage', () => {
+  const storage = mapStorage();
+  const store = new WebAccountStore(storage);
+  store.save(PLAN);
+  const first = store.signInId();
+  fill(storage);
+  store.renew({ ...PLAN, accessToken: 'tpp-2', refreshToken: 'tpr-2', expiresAt: 9 });
+  assert.equal(store.read()?.account === 'tensorpass' && store.read()?.accessToken, 'tpp-2');
+  assert.equal(store.signInId(), first, 'the renewal goes on with the same sign in');
+  storage.values.set(WEB_ACCOUNT_KEY, JSON.stringify({ account: 'openrouter', key: 'sk-or-9', signInId: 'other' }));
+  assert.deepEqual(store.read(), { account: 'openrouter', key: 'sk-or-9' }, 'the sign in of another tab replaces it');
+  assert.equal(store.signInId(), 'other');
 });

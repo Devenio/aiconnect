@@ -246,6 +246,23 @@ test('the Vercel AI SDK keeps a site\'s system instructions apart through anthro
   }
 });
 
+test('the OpenAI SDK keeps the text parts of a system or developer message apart, as Anthropic\'s blocks', async () => {
+  const texts = ['Answer in French.', 'Keep it short.'];
+  const system = texts.map((text) => ({ type: 'text' as const, text }));
+  const developer = texts.map((text) => ({ type: 'input_text' as const, text }));
+  const runs = [
+    (client: OpenAI) => client.chat.completions.create({ model: 'gpt-anything', messages: [
+      { role: 'system', content: system }, { role: 'user', content: 'Hi' }] }),
+    (client: OpenAI) => client.responses.create({ model: 'gpt-anything', input: [
+      { role: 'developer', content: developer }, { role: 'user', content: 'Hi' }] }),
+  ];
+  for (const run of runs) {
+    const wallet = scriptedWallet(textReply('Bonjour'));
+    await run(new OpenAI({ apiKey: 'aiwallet', fetch: wallet.fetch, maxRetries: 0 }));
+    assert.deepEqual(wallet.requests[0].messages[0], { role: 'system', content: texts.join('\n\n') });
+  }
+});
+
 // The provider sends the first system message as Anthropic's `system` field, and each later one among the messages.
 test('a system message the Vercel AI SDK sends to Anthropic after the first reaches the wallet as one', async () => {
   const wallet = scriptedWallet(textReply('Hello'));
