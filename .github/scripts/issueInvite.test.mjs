@@ -31,10 +31,11 @@ test('only a cross reference from a pull request counts as one taking the issue 
   assert.equal(isPullRequestReference({ event: 'labeled' }), false);
 });
 
-test('the invitation carries its marker and the link to the rule', () => {
+test('the invitation carries its marker, asks for a real upgrade and links the rule', () => {
   const text = invitationText('https://github.com/tensorpass/aiconnect/blob/main/CONTRIBUTING.md');
   assert.ok(text.startsWith(INVITE_MARKER));
-  assert.match(text, /CONTRIBUTING\.md#how-a-pull-request-gets-considered$/);
+  assert.match(text, /We close a pull request opened for its own sake/);
+  assert.match(text, /CONTRIBUTING\.md#a-real-upgrade$/);
 });
 
 test('a feature request and an issue about AI Wallet get no invitation, a bug report and a guard report do', () => {

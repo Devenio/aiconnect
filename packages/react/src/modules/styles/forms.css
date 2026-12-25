@@ -59,6 +59,14 @@
   box-shadow: var(--aic-m-raise);
 }
 
+/* Chromium and Firefox apply `overscroll-behavior: contain` to a box with nothing to scroll too. Set in the page, an
+   empty conversation or a question box of one line would then stop the wheel and hold the page the visitor scrolls
+   past, so both contain their scroll only while they have one (Conversation.tsx and Composer.tsx). The other forms
+   lie over the page, so they keep `contain` as it is. */
+.aic-inline :is(.aic-log, .aic-field-input):not([data-scrolls]) {
+  overscroll-behavior: auto;
+}
+
 .aic-panel {
   --aic-m-slide: 28px;
   position: fixed;

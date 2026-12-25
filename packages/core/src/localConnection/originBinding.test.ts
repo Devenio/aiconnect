@@ -6,7 +6,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { randomBytes, toBase64url } from './frameCipher.ts';
-import { anotherTab, BINDING_KEY, handedOver, INTENT, PAGE, setup } from './playedApp.testing.ts';
+import { LocalConnection } from './localConnection.ts';
+import {
+  anotherTab, BINDING_KEY, handedOver, INTENT, PAGE, playedAddress, setup,
+} from './playedApp.testing.ts';
 
 test('a site with no binding makes one at its first hand over, and the app\'s landing in another tab proves its code '
   + 'and gives that binding, with which the first tab connects', async () => {
@@ -16,8 +19,13 @@ test('a site with no binding makes one at its first hand over, and the app\'s la
   assert.match(app.landing!, new RegExp(`^https://shop\\.example/#tensorpass-bind=${session}\\.`));
 
   const landed = anotherTab(env, app.landing!);
-  assert.equal(landed.tab.address.href, 'https://shop.example/');
-  assert.equal((await landed.connection.connect())?.host, 'local');
+  assert.deepEqual(landed.tab.address.navigated, [PAGE]);
+  assert.equal(landed.tab.address.href, PAGE);
+  // The departing landing page connects nothing, so the destination proves the one time code.
+  assert.equal(await landed.connection.connect(), null);
+  assert.equal(app.sockets.length, 0);
+  const destination = new LocalConnection({ ...landed.tab, address: playedAddress(PAGE) });
+  assert.equal((await destination.connect())?.host, 'local');
   const kept = JSON.parse(siteStorage.getItem(BINDING_KEY)!);
   assert.deepEqual([...app.bindings.keys()], [binding]);
   assert.equal(kept.id, binding);
@@ -51,9 +59,11 @@ test('the landing takes a session once: the code\'s fragment leaves the address,
 
 test('a router that writes the landing\'s fragment back after the page took it, as Next.js does as it hydrates, '
   + 'sees it dropped again, and a fragment the site sets afterwards stays', async () => {
-  const { app, env } = await handedOver({ bound: false });
+  const { app, env, connection } = setup({ bound: false });
+  app.handedOver(await connection.handOver('https://shop.example/'));
   const landing = app.landing!;
   const landed = anotherTab(env, landing);
+  assert.deepEqual(landed.tab.address.navigated, []);
   assert.equal(landed.tab.address.href, 'https://shop.example/');
   assert.equal(landed.tab.address.later.length, 1);
   landed.tab.address.href = landing;
@@ -81,6 +91,106 @@ test('a landing for a session this browser never handed over, as another app\'s 
     assert.equal(await landed.connection.connect(), null);
     assert.equal(app.sockets.length, 0);
   });
+
+test('a first-time hand over on a deep page returns the landing tab to that page and restores the draft once',
+  async () => {
+    const { app, env, siteStorage, connection } = setup({ bound: false });
+    app.handedOver(await connection.handOver(PAGE, 'Where is my order?'));
+    const landing = app.landing!;
+    const landed = anotherTab(env, landing);
+    assert.deepEqual(landed.tab.address.navigated, [PAGE]);
+    assert.equal(landed.tab.address.href, PAGE);
+    assert.equal(landed.connection.takeDraft(), null);
+    assert.deepEqual(
+      JSON.parse(landed.tab.storage.getItem('tensorpass.localConnection.draft')!),
+      { text: 'Where is my order?', at: 1_000 },
+    );
+    assert.equal(app.sockets.length, 0);
+    assert.equal(siteStorage.getItem('tensorpass.localConnection.handed'), null);
+
+    const destinationPage = Object.assign(new EventTarget(), {
+      document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    });
+    const destination = new LocalConnection({ ...landed.tab, address: playedAddress(PAGE) });
+    destination.watch(destinationPage as unknown as Window);
+    assert.equal((await destination.connect())?.host, 'local');
+    assert.equal(app.bindings.size, 1);
+    assert.equal(destination.takeDraft(), 'Where is my order?');
+    assert.equal(destination.takeDraft(), null);
+    assert.equal(landed.tab.storage.getItem('tensorpass.localConnection.draft'), null);
+
+    const reloadAddress = playedAddress(PAGE);
+    const reload = new LocalConnection({ ...landed.tab, address: reloadAddress });
+    assert.equal(reload.takeDraft(), null);
+    const reloadPage = Object.assign(new EventTarget(), {
+      document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+    });
+    reload.watch(reloadPage as unknown as Window);
+    assert.deepEqual(reloadAddress.navigated, []);
+    assert.equal(reloadAddress.href, PAGE);
+  });
+
+test('a hand over from the home page stays on it, keeps the router guard, and delivers the draft once', async () => {
+  const { app, env, connection } = setup({ bound: false });
+  app.handedOver(await connection.handOver('https://shop.example/', 'Where is my order?'));
+  const landing = app.landing!;
+  const landed = anotherTab(env, landing);
+  assert.deepEqual(landed.tab.address.navigated, []);
+  assert.equal(landed.tab.address.href, 'https://shop.example/');
+  assert.equal(landed.tab.address.later.length, 1);
+  assert.equal((await landed.connection.connect())?.host, 'local');
+  assert.equal(landed.connection.takeDraft(), 'Where is my order?');
+  assert.equal(landed.connection.takeDraft(), null);
+  landed.tab.address.href = landing;
+  landed.tab.address.runLater();
+  assert.equal(landed.tab.address.href, 'https://shop.example/');
+  landed.tab.address.href = 'https://shop.example/#reviews';
+  landed.tab.address.runLater();
+  assert.equal(landed.tab.address.href, 'https://shop.example/#reviews');
+});
+
+test('a hand over from a hash router or an anchor returns the landing tab within the same document and connects '
+  + 'there', async () => {
+  for (const start of ['https://shop.example/#/orders', 'https://shop.example/#section']) {
+    const { app, env, connection } = setup({ bound: false });
+    app.handedOver(await connection.handOver(start, 'Where is my order?'));
+    const landing = app.landing!;
+    const landed = anotherTab(env, landing);
+    assert.deepEqual(landed.tab.address.navigated, [], start);
+    assert.equal(landed.tab.address.href, start, start);
+    assert.equal(landed.tab.address.later.length, 1, start);
+    assert.equal((await landed.connection.connect())?.host, 'local', start);
+    assert.equal(app.bindings.size, 1, start);
+    assert.equal(landed.connection.takeDraft(), 'Where is my order?', start);
+    assert.equal(landed.connection.takeDraft(), null, start);
+    landed.tab.address.href = landing;
+    landed.tab.address.runLater();
+    assert.equal(landed.tab.address.href, start, start);
+  }
+});
+
+test('a tampered return path keeps the landing on the home page and still connects', async () => {
+  const tampered: unknown[] = [
+    'https://evil.com/books', '//evil.com/books', '/\\evil.com', 'javascript:alert(1)', '/',
+    '/books#tensorpass-bind=abc.def', 42, null,
+  ];
+  for (const returnPath of tampered) {
+    const { app, env, siteStorage, connection } = setup({ bound: false });
+    app.handedOver(await connection.handOver(PAGE, 'Where is my order?'));
+    const handed = JSON.parse(siteStorage.getItem('tensorpass.localConnection.handed')!) as
+      Record<string, Record<string, unknown>>;
+    const [entry] = Object.values(handed);
+    entry.returnPath = returnPath;
+    siteStorage.setItem('tensorpass.localConnection.handed', JSON.stringify(handed));
+    const landed = anotherTab(env, app.landing!);
+    assert.deepEqual(landed.tab.address.navigated, [], String(returnPath));
+    assert.equal(landed.tab.address.href, 'https://shop.example/', String(returnPath));
+    assert.equal(landed.tab.address.later.length, 1, String(returnPath));
+    assert.equal((await landed.connection.connect())?.host, 'local', String(returnPath));
+    assert.equal(landed.connection.takeDraft(), 'Where is my order?', String(returnPath));
+    assert.equal(landed.connection.takeDraft(), null, String(returnPath));
+  }
+});
 
 test('the page always proves its binding to an app whose hello declares the origin proof, and the app refuses a '
   + 'binding it does not keep from a page that holds no landing\'s code', async () => {

@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import {
   alreadyAddedLine, builtInMessages, builtInModuleMessages, installLabel, installText, walletWords,
 } from './messages.ts';
+import { builtInApprovalMessages } from './approvalMessages.ts';
+import { builtInWebMessages } from './webAccountMessages.ts';
 
 test('in Safari the install step tells a visitor who added the wallet how to allow it on every website', () => {
   for (const messages of Object.values(builtInMessages)) {
@@ -15,10 +17,26 @@ test('in Safari the install step tells a visitor who added the wallet how to all
   );
 });
 
+test('the waiting step says that the answer appears on this page', () => {
+  assert.match(builtInMessages.en.waitingText, /the answer appears on this page/);
+  assert.ok(builtInMessages.fr.waitingText.includes('La réponse'));
+  assert.ok(builtInMessages.he.waitingText.includes('התשובה'));
+  assert.ok(builtInMessages.ar.waitingText.includes('الإجابة'));
+  assert.ok(builtInMessages.zh.waitingText.includes('答案'));
+});
+
 test('a browser that runs the wallet everywhere once it is added shows no such line', () => {
   for (const browser of ['chrome', 'edge', 'brave', 'opera', 'firefox', 'other'] as const) {
     assert.equal(alreadyAddedLine(builtInMessages.en, browser), undefined, browser);
   }
+});
+
+// "Copying" shares its Arabic word with the button that copies a code block, so the line said the wrong thing.
+test('the Arabic line after a dictation says the words are being written, not copied', () => {
+  const { transcribing, copyCode, codeCopied } = builtInModuleMessages.ar;
+  assert.ok(copyCode.includes('نسخ') && codeCopied.includes('نسخ'));
+  assert.equal(transcribing, 'جارٍ كتابة كلامك');
+  assert.ok(!transcribing.includes('نسخ'), transcribing);
 });
 
 test('the install step names the visitor\'s browser, or says their browser for one the wallet does not name', () => {
@@ -65,5 +83,24 @@ test('the refusal of a file over the count reads right for any count, one includ
   for (const [locale, messages] of Object.entries(builtInModuleMessages)) {
     const pattern = locale === 'zh' ? /最多添加 \{count\} 个文件/ : /:\s?\{count\}\.$/u;
     assert.match(messages.attachRefusedCount.replace('\u00a0', ' '), pattern, locale);
+  }
+});
+
+test('a French text keeps its question mark, colon, exclamation mark and semicolon on the line before', () => {
+  const texts = (value: unknown): string[] => {
+    if (typeof value === 'string') {
+      return [value];
+    }
+    if (typeof value === 'function') {
+      return texts(value('Chrome'));
+    }
+    if (value && typeof value === 'object') {
+      return Object.values(value).flatMap(texts);
+    }
+    return [];
+  };
+  const french = [builtInMessages.fr, builtInModuleMessages.fr, builtInApprovalMessages.fr, builtInWebMessages.fr];
+  for (const text of french.flatMap(texts)) {
+    assert.doesNotMatch(text, / [?:!;]/, text);
   }
 });

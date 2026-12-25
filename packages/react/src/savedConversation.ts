@@ -363,7 +363,7 @@ export function writeConversation(key: string, conversation: SavedConversation,
 
 // Keeps whether the module is open beside the conversation kept under `key`.
 export function keepOpen(key: string, open: boolean, storage: Storage | null = tabStorage()): void {
-  const saved = readConversation(key, storage) ?? { turns: [], exchanges: [], open: false, account: null };
+  const saved = readConversation(key, storage, true) ?? { turns: [], exchanges: [], open: false, account: null };
   writeConversation(key, { ...saved, open }, storage);
 }
 

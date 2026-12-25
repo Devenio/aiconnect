@@ -8,16 +8,21 @@
 // the browser: the app opens the site's home page with `#tensorpass-bind=<session id>.<code>`, which only a page
 // loaded at that origin in the browser reads (landing.ts). That page is a Custom Tab over the app or another tab,
 // so the hand over also leaves the session in the site's `localStorage` for 5 minutes, where the landing page
-// takes it with the code.
+// takes it with the code. Beside the session, the hand over leaves the starting page's path and the visitor's
+// question there too, so the landing page returns the tab to that page and restores the question as a draft
+// (localConnection.ts, handOverDraft.ts). The handed over copies keep both for 5 minutes and are pruned on the
+// page's start and on the store's next write; the restored draft in the tab's storage keeps the same lifetime.
 // Storage holds strings only, so the private key goes there as its JWK; the page itself uses it as a key it
 // cannot read back (see frameCipher.ts).
 
+import { carriedDraftOf } from '../handOverDraft.ts';
 import { createPageKeys, fromBase64url, importPrivateKey, publicPointOf, randomBytes, SECRET_BYTES, SESSION_BYTES,
   toBase64url } from './frameCipher.ts';
 import type { Landing } from './landing.ts';
 
 const STORAGE_KEY = 'tensorpass.localConnection';
 const HANDED_KEY = 'tensorpass.localConnection.handed';
+const DRAFT_STORAGE_KEY = 'tensorpass.localConnection.draft';
 const APP_PACKAGE = 'app.tensorpass.aiwallet';
 // The app ends a session no page connects to for 5 minutes, after its hand over or after its socket closed.
 export const SESSION_LIFETIME_MS = 5 * 60_000;
@@ -33,6 +38,12 @@ export interface LocalSession {
   code: Uint8Array<ArrayBuffer> | null;
 }
 
+/** The starting page's path and the visitor's question a hand over keeps for the landing page. */
+export interface HandOverContext {
+  returnPath?: string;
+  draft?: string;
+}
+
 interface StoredSession {
   id: string;
   key: string;
@@ -40,6 +51,8 @@ interface StoredSession {
   // When the app last showed it kept the session: its hand over, or the last time a socket was open.
   alive: number;
   code?: string;
+  returnPath?: string;
+  draft?: string;
 }
 
 /**
@@ -72,6 +85,15 @@ function storedOf(text: string | null): StoredSession | null {
   } catch {
     return null;
   }
+}
+
+/** The handed over copy of a stored session, with the return path and draft of the latest hand over. */
+function handedCopy(stored: StoredSession, now: number, context?: HandOverContext): StoredSession {
+  return {
+    id: stored.id, key: stored.key, jwk: stored.jwk, alive: now,
+    ...(context?.returnPath ? { returnPath: context.returnPath } : {}),
+    ...(context?.draft ? { draft: context.draft } : {}),
+  };
 }
 
 /** The sessions handed over less than a session's lifetime ago, by id, each one valid. */
@@ -120,8 +142,11 @@ export class SessionStore {
     }
   }
 
-  /** A new session for a hand over, in place of any session the tab held. */
-  async create(now: number): Promise<LocalSession> {
+  /**
+   * A new session for a hand over, in place of any session the tab held, with the landing page's return path and
+   * draft when the hand over gave them.
+   */
+  async create(now: number, context?: HandOverContext): Promise<LocalSession> {
     const idBytes = randomBytes(SESSION_BYTES);
     const { keys, privateJwk } = await createPageKeys();
     const session: LocalSession = {
@@ -130,19 +155,71 @@ export class SessionStore {
     };
     const stored: StoredSession = { id: session.id, key: session.publicKey, jwk: privateJwk, alive: now };
     this.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
-    this.writeHanded(now, (handed) => ({ ...handed, [session.id]: stored }));
+    this.writeHanded(now, (all) => ({ ...all, [session.id]: handedCopy(stored, now, context) }));
     return session;
   }
 
-  /** Takes the session a landing names into this tab, with the landing's code, and says whether the site held it. */
-  adopt(landing: Landing, now: number): boolean {
+  /**
+   * Rewrites the handed over copy of a session the tab still awaits, with the return path and draft of the latest
+   * tap and the session's fields from the tab's storage.
+   */
+  refreshHanded(id: string, now: number, context?: HandOverContext): void {
+    const stored = storedOf(this.storage.getItem(STORAGE_KEY));
+    if (!stored || stored.id !== id) {
+      return;
+    }
+    this.writeHanded(now, (all) => ({ ...all, [id]: handedCopy(stored, now, context) }));
+  }
+
+  /**
+   * Takes the session a landing names into this tab, with the landing's code, and returns the return path and
+   * draft the hand over kept for it, or null when the site held no such session.
+   */
+  adopt(landing: Landing, now: number): HandOverContext | null {
     const handed = this.siteStorage ? handedOf(this.siteStorage.getItem(HANDED_KEY), now)[landing.session] : null;
     if (!handed) {
-      return false;
+      return null;
     }
     this.forgetHanded(handed.id, now);
-    this.storage.setItem(STORAGE_KEY, JSON.stringify({ ...handed, alive: now, code: toBase64url(landing.code) }));
-    return true;
+    const stored: StoredSession = {
+      id: handed.id, key: handed.key, jwk: handed.jwk, alive: now, code: toBase64url(landing.code),
+    };
+    this.storage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    const draft = typeof handed.draft === 'string' ? carriedDraftOf(handed.draft) ?? undefined : undefined;
+    if (draft) {
+      this.storage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({ text: draft, at: now }));
+    }
+    const returnPath = typeof handed.returnPath === 'string' ? handed.returnPath : undefined;
+    return { ...(returnPath ? { returnPath } : {}), ...(draft ? { draft } : {}) };
+  }
+
+  /**
+   * The draft a landing restored to this tab, once, or null when there is none or its 5 minutes have passed; the
+   * stored draft goes either way.
+   */
+  takeDraft(now: number): string | null {
+    const stored = this.storage.getItem(DRAFT_STORAGE_KEY);
+    if (stored === null) {
+      return null;
+    }
+    this.storage.removeItem(DRAFT_STORAGE_KEY);
+    try {
+      const parsed = JSON.parse(stored) as { text?: unknown; at?: unknown } | null;
+      if (!parsed || typeof parsed.text !== 'string' || typeof parsed.at !== 'number'
+        || now - parsed.at > SESSION_LIFETIME_MS) {
+        return null;
+      }
+      return carriedDraftOf(parsed.text);
+    } catch {
+      return null;
+    }
+  }
+
+  /** Drops the hand overs whose lifetime has passed from the site's storage. */
+  pruneHanded(now: number): void {
+    if (this.siteStorage && this.siteStorage.getItem(HANDED_KEY) !== null) {
+      this.writeHanded(now, (all) => all);
+    }
   }
 
   /**

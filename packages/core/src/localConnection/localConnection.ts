@@ -2,11 +2,12 @@
 // whose pages the app's wallet cannot reach otherwise (LOCAL_CONNECTION.md of the app). Use TensorPass hands
 // the tab's new session to the app through an intent address; the app listens on the phone's loopback and
 // sends the visitor back, through a landing on the site's home page the first time the site reaches the app from
-// this browser (landing.ts, originBinding.ts). When the tab becomes visible again, and when a page of a tab
-// holding a session loads, the page tries the app's ports and, once the app proves itself on one and takes the
-// page's proof of its origin (localChannel.ts), announces the wallet over that socket as a wallet announces
-// itself, so the SDK uses it as it uses `window.aiwallet`. A session the app no longer keeps is forgotten
-// (localSession.ts).
+// this browser (landing.ts, originBinding.ts). That landing page sends the tab back to the page it started on and
+// keeps the visitor's question as a draft when the hand over carried one. When the tab becomes visible again, and
+// when a page of a tab holding a session loads, the page tries the app's ports and, once the app proves itself on
+// one and takes the page's proof of its origin (localChannel.ts), announces the wallet over that socket as a
+// wallet announces itself, so the SDK uses it as it uses `window.aiwallet`. A session the app no longer keeps is
+// forgotten (localSession.ts).
 //
 // Chrome freezes a tab hidden for a minute, which fails the page's sockets, and gives the tab back visible
 // before it resumes it, so a socket opened as it becomes visible fails as well. The page drops its socket as
@@ -16,14 +17,16 @@
 // Whether the browser lets the site reach the loopback at all is the visitor's answer to Chrome's prompt
 // (localAccess.ts), which the connect step reads before it hands the page over.
 
+import { carriedDraftOf } from '../handOverDraft.ts';
 import type { WalletProvider } from '../walletProvider.ts';
 import { LocalAccessWatch } from './localAccess.ts';
 import type { PermissionQuery } from './localAccess.ts';
-import { landingOf, withoutFragment } from './landing.ts';
+import { isSameDocument, landingOf, returnPathOf, returnUrlOf, withoutFragment } from './landing.ts';
 import type { PageAddress } from './landing.ts';
 import { openChannel } from './localChannel.ts';
 import type { ChannelOpener, LocalChannel, SocketFactory } from './localChannel.ts';
 import { handOverAddress, SessionStore } from './localSession.ts';
+import type { HandOverContext } from './localSession.ts';
 import { LocalWallet } from './localWallet.ts';
 import { BindingStore } from './originBinding.ts';
 
@@ -55,6 +58,8 @@ export class LocalConnection {
   private awaitingApp: string | null = null;
   // The hand over being made, which a tap that overlaps it shares.
   private handing: Promise<string> | null = null;
+  // Whether the landing page is leaving for the page the visitor started on, so it takes no draft meanwhile.
+  private returning = false;
 
   constructor(env: LocalEnvironment) {
     this.env = env;
@@ -79,14 +84,15 @@ export class LocalConnection {
   }
 
   /**
-   * Makes the tab's new session and returns the address that hands it, with the page, to the app. A tap while
-   * that session still waits for the app hands the same session again.
+   * Makes the tab's new session and returns the address that hands it, with the page, to the app. The hand over
+   * keeps the page's return path and `draft` in the site's storage for the landing page. A tap while that session
+   * still waits for the app hands the same session again.
    */
-  async handOver(pageUrl: string): Promise<string> {
+  async handOver(pageUrl: string, draft = ''): Promise<string> {
     if (this.handing) {
       return this.handing;
     }
-    const handing = this.beginHandOver(pageUrl);
+    const handing = this.beginHandOver(pageUrl, draft);
     this.handing = handing;
     try {
       return await handing;
@@ -97,16 +103,32 @@ export class LocalConnection {
     }
   }
 
-  private async beginHandOver(pageUrl: string): Promise<string> {
+  private async beginHandOver(pageUrl: string, draft: string): Promise<string> {
     const binding = this.bindings.loadOrCreate().id;
+    const context: HandOverContext = {
+      returnPath: returnPathOf(pageUrl),
+      draft: carriedDraftOf(draft) ?? undefined,
+    };
     const held = this.channel ? null : await this.sessions.load();
     if (held && held.id === this.awaitingApp) {
+      this.sessions.refreshHanded(held.id, this.env.now(), context);
       return handOverAddress(pageUrl, held, binding);
     }
     this.channel?.close();
-    const session = await this.sessions.create(this.env.now());
+    const session = await this.sessions.create(this.env.now(), context);
     this.awaitingApp = session.id;
     return handOverAddress(pageUrl, session, binding);
+  }
+
+  /**
+   * The draft a hand over restored to this tab, once; null while the landing page is on its way back to the page
+   * the visitor started on, without taking the stored draft, so the destination page gets it.
+   */
+  takeDraft(): string | null {
+    if (this.returning) {
+      return null;
+    }
+    return this.sessions.takeDraft(this.env.now());
   }
 
   /**
@@ -118,7 +140,10 @@ export class LocalConnection {
       return;
     }
     this.watched = page;
-    this.land();
+    if (this.land()) {
+      return;
+    }
+    this.sessions.pruneHanded(this.env.now());
     page.document.addEventListener('visibilitychange', () => {
       if (page.document.visibilityState === 'visible' && !this.frozen) {
         this.wallet.awake();
@@ -143,24 +168,46 @@ export class LocalConnection {
   }
 
   // A landing brings the session it names to this tab with its code, when this browser holds that session, and
-  // the page's address loses the landing's fragment.
-  private land(): void {
+  // the page's address loses the landing's fragment. The tab returns to the page it started on when the hand over
+  // kept a same-origin path for it and the browser can navigate, and stays on the home page otherwise. A return
+  // that changes only the fragment stays in this document, so the page connects and takes the draft there.
+  private land(): boolean {
     const { address } = this.env;
     const landing = landingOf(address.href);
-    if (landing) {
-      this.sessions.adopt(landing, this.env.now());
-      // Only this landing's fragment goes, so a fragment the site sets afterwards stays.
-      const drop = () => {
-        if (landingOf(address.href)?.session === landing.session) {
-          address.replace(withoutFragment(address.href));
-        }
-      };
-      drop();
-      address.again?.(drop);
+    if (!landing) {
+      return false;
     }
+    const adopted = this.sessions.adopt(landing, this.env.now());
+    // Only this landing's fragment goes, so a fragment the site sets afterwards stays.
+    const drop = (restore?: string) => {
+      if (landingOf(address.href)?.session === landing.session) {
+        address.replace(restore ?? withoutFragment(address.href));
+      }
+    };
+    drop();
+    const destination = adopted?.returnPath ? returnUrlOf(adopted.returnPath, address.href) : null;
+    if (destination && isSameDocument(destination, address.href)) {
+      address.replace(destination);
+      address.again?.(() => drop(destination));
+      return false;
+    }
+    if (destination && address.navigate) {
+      try {
+        address.navigate(destination);
+        this.returning = true;
+        return true;
+      } catch {
+        // A page whose browser refuses the navigation stays on the home page and connects there.
+      }
+    }
+    address.again?.(drop);
+    return false;
   }
 
   private open(): Promise<LocalChannel | null> {
+    if (this.returning) {
+      return Promise.resolve(null);
+    }
     if (this.channel) {
       return Promise.resolve(this.channel);
     }
@@ -218,6 +265,7 @@ export class LocalConnection {
 }
 
 let tabConnection: LocalConnection | null = null;
+let tabWindow: Window | null = null;
 
 // Reading `sessionStorage` or `localStorage` itself throws where the browser blocks storage. A server render has
 // none.
@@ -233,13 +281,15 @@ function storageOf(page: Window | undefined, kind: 'sessionStorage' | 'localStor
 const LANDING_WATCH_MS = 10_000;
 const LANDING_WATCH_STEP_MS = 100;
 
-// The page's address, whose landing fragment goes without adding an entry to the tab's history.
+// The page's address, whose landing fragment goes without adding an entry to the tab's history, and whose return
+// navigation replaces the tab's current entry.
 function addressOf(page: Window): PageAddress {
   return {
     get href() {
       return page.location.href;
     },
     replace: (address) => page.history.replaceState(page.history.state, '', address),
+    navigate: (address) => page.location.replace(address),
     again: (task) => {
       const until = Date.now() + LANDING_WATCH_MS;
       const step = () => {
@@ -258,10 +308,12 @@ function addressOf(page: Window): PageAddress {
  * storage, or in a page without WebCrypto, which browsers give secure pages only.
  */
 export function localConnection(): LocalConnection | null {
-  if (tabConnection) {
+  const page = (globalThis as { window?: Window }).window;
+  // A browser's window never changes during a page's life, while a test that swaps `globalThis.window` gets a
+  // connection of its own instead of the state of the page before it.
+  if (tabConnection && tabWindow === page) {
     return tabConnection;
   }
-  const page = (globalThis as { window?: Window }).window;
   const storage = storageOf(page, 'sessionStorage');
   if (!page || !storage || !page.crypto?.subtle || typeof WebSocket !== 'function') {
     return null;
@@ -274,5 +326,6 @@ export function localConnection(): LocalConnection | null {
     now: () => Date.now(),
     permissions: page.navigator.permissions,
   });
+  tabWindow = page;
   return tabConnection;
 }

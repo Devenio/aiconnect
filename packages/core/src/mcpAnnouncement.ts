@@ -15,11 +15,18 @@ const MAX_ADDRESS = 300;
 // write a token there. TensorPass keeps an address only when the site's own scripts hold its path as a string,
 // read with no cookie, so an address one visitor alone holds, as one with a token in its path, is never kept.
 export function announcedMcpAddress(server: string | URL, page: string | undefined): string | null {
-  if (!page || !URL.canParse(server, page)) {
+  if (!page) {
     return null;
   }
-  const url = new URL(server, page);
-  const onPageHost = url.hostname === new URL(page).hostname;
+  let url: URL;
+  let pageUrl: URL;
+  try {
+    url = new URL(server, page);
+    pageUrl = new URL(page);
+  } catch {
+    return null;
+  }
+  const onPageHost = url.hostname === pageUrl.hostname;
   const address = `${url.origin}${url.pathname}`;
   return url.protocol === 'https:' && onPageHost && address.length <= MAX_ADDRESS ? address : null;
 }

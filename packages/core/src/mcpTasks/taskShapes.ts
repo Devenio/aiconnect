@@ -21,11 +21,13 @@ export interface ToolCallParams {
 export type TaskStatus = 'working' | 'input_required' | 'completed' | 'failed' | 'cancelled';
 
 // A task as the client follows it: its id, its status, the result of a completed task or the words of one that did not
-// complete, and how long the server keeps it after its creation, null for as long as it likes.
+// complete, how long the server keeps it after its creation, null for as long as it likes, and the interval at which
+// the server wants to be asked for it, when it gives one.
 export interface TaskState {
   taskId: string;
   status: TaskStatus;
   ttlMs: number | null;
+  pollIntervalMs?: number;
   result?: CallToolResult;
   error?: string;
 }
@@ -73,6 +75,9 @@ export function readTask(value: unknown): TaskState | null {
     status: value.status as TaskStatus,
     ttlMs: typeof ttl === 'number' ? ttl : null,
   };
+  if (typeof value.pollIntervalMs === 'number') {
+    state.pollIntervalMs = value.pollIntervalMs;
+  }
   if (state.status === 'completed' && isCallToolResult(value.result)) {
     state.result = value.result;
   }

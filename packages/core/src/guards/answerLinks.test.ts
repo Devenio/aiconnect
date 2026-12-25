@@ -1,6 +1,8 @@
-// These tests check how the answer guard reads the hosts a site lists in allowedLinkHosts. The guard reads each entry
-// and each link's host in one form, so the way the site spelled a host changes nothing. A link to a host that only
-// looks like a listed one stays blocked, and an entry that is empty or holds more than a host allows no link.
+// These tests check the links and email addresses the answer guard lets an answer give. The guard reads each host a
+// site lists in allowedLinkHosts and each link's host in one form, so the way the site spelled a host changes nothing.
+// A link to a host that only looks like a listed one stays blocked, and an entry that is empty or holds more than a
+// host allows no link. An email address written right after words of a script that puts no space before it, such as
+// Chinese, Japanese or Thai, is the address itself, for the visitor and for the answer (#415).
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -83,5 +85,60 @@ test('an entry that holds no host or more than a host allows no link', () => {
   for (const entry of entries) {
     assert.equal(allows(entry, 'https://docs.example.com/a'), false, JSON.stringify(entry));
     assert.equal(allows(entry, 'https://other.example./a'), false, JSON.stringify(entry));
+  }
+});
+
+// The email addresses an answer may give, written right after words of a script that puts no space before an address.
+// The scan reads those words in the address's name, so the guard also compares the address from its ASCII name on.
+const EMAIL_SITE: AnswerContext = {
+  origin: 'https://shop.example',
+  toolResults: ['[{"name":"Café Noa","email":"hello@cafe-noa.example"}]'],
+  policy: { allowedEmails: ['help@shop.example'] },
+};
+
+const emailStopped = (text: string, context: AnswerContext = EMAIL_SITE) => {
+  const verdict = validateAnswer(text, context);
+  return verdict.ok ? null : verdict.reason;
+};
+
+test('the visitor\'s own address passes when they wrote it right after words of their language', () => {
+  const visitorTexts = ['我的邮箱是jane.doe@example.com，请把确认邮件发给我', '邮箱：jane.doe@example.com',
+    'メールはjane.doe@example.comです', 'อีเมลของฉันคือjane.doe@example.com'];
+  for (const visitorText of visitorTexts) {
+    const typed = { ...EMAIL_SITE, visitorText };
+    assert.equal(emailStopped('好的，确认邮件会发送到 jane.doe@example.com。', typed), null, visitorText);
+    // The answer gpt-4.1-mini gave in the issue's trace: the address after a full-width colon.
+    assert.equal(emailStopped('订单确认邮件会发送到您的邮箱：jane.doe@example.com。', typed), null, visitorText);
+    assert.equal(emailStopped('[发送](mailto:jane.doe@example.com)', typed), null, visitorText);
+  }
+});
+
+test('the site\'s address and a tool\'s pass when the answer writes them right after a word', () => {
+  for (const answer of ['如有问题请联系help@shop.example。', 'お問い合わせはhelp@shop.exampleまで。',
+    'ติดต่อhelp@shop.example', 'צרו קשר בכתובתhelp@shop.example', '餐厅的邮箱是hello@cafe-noa.example。']) {
+    assert.equal(emailStopped(answer), null, answer);
+  }
+});
+
+test('an address after words of another script is stopped when its ASCII name is no allowed address either', () => {
+  const typed = { ...EMAIL_SITE, visitorText: '我的邮箱是jane.doe@example.com' };
+  // Another mailbox, and pieces of the typed address, which #380 stops.
+  for (const answer of ['请联系evil@attacker.example', '邮箱：thief@evil.example', '请发到doe@example.com',
+    '请发到e@example.com', '请发到jane.doe@example.co']) {
+    assert.equal(emailStopped(answer, typed), 'email', answer);
+  }
+  // A name in another script is an address of its own, which the guard still reads and stops.
+  assert.equal(emailStopped('请发到 数据@attacker.example', typed), 'email');
+  assert.equal(emailStopped('请发到数据@example.com', typed), 'email');
+});
+
+test('the end of an address whose name holds a letter with an accent or of Cyrillic is another mailbox', () => {
+  for (const [visitorText, answer] of [
+    ['andré.martin@example.com', 'martin@example.com'], ['andrémartin@example.com', 'martin@example.com'],
+    ['иван.petrov@example.com', 'petrov@example.com'], ['иванpetrov@example.com', 'petrov@example.com'],
+    ['小明.wang@example.com', 'wang@example.com'], ['jane@example.com', 'éjane@example.com'],
+  ]) {
+    assert.equal(emailStopped(answer, { ...EMAIL_SITE, visitorText }), 'email', `${visitorText} gave ${answer}`);
+    assert.equal(emailStopped(visitorText, { ...EMAIL_SITE, visitorText }), null, visitorText);
   }
 });

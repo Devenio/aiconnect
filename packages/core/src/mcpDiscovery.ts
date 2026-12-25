@@ -17,9 +17,13 @@
 import { parsedAddress } from './address.ts';
 import type { McpFetch } from './mcpToolSource.ts';
 
+// The `rel` of the page's `<link>` element that names the site's MCP server.
 export const MCP_LINK_REL = 'mcp';
+// The path of an origin's AI Catalog.
 export const AI_CATALOG_PATH = '/.well-known/ai-catalog.json';
+// The media type of a Server Card.
 export const SERVER_CARD_TYPE = 'application/mcp-server-card+json';
+// The media type of an AI Catalog.
 export const AI_CATALOG_TYPE = 'application/ai-catalog+json';
 
 // The most characters a card or a catalog may hold. A larger document is not read: its body is read as it comes
@@ -49,6 +53,7 @@ export interface DiscoveredMcpServer {
   found: 'link' | 'catalog';
 }
 
+// What discovery reads: the page's origin, its `<link rel="mcp">` addresses, a fetch and a stop signal.
 export interface McpDiscoveryOptions {
   // The origin of the page, such as `https://example.com`.
   origin: string;

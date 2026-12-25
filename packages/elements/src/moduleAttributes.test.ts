@@ -55,6 +55,18 @@ test('tool-images="false" keeps the tools\' images from the model, and any other
   assert.equal(error.mock.callCount(), 1);
 });
 
+test('attachments and credit read "true" as the attribute alone, and "false" as no attribute', (t) => {
+  const error = t.mock.method(console, 'error', () => undefined);
+  const read = (value: string) => {
+    const { attachments, credit } = moduleProps(fakeElement({ attachments: value, credit: value }));
+    return [attachments, credit];
+  };
+  assert.deepEqual(read(''), [{}, true]);
+  assert.deepEqual(read('true'), [{}, true]);
+  assert.deepEqual(read('false'), [undefined, undefined]);
+  assert.equal(error.mock.callCount(), 0);
+});
+
 test('the approval attribute takes ask, auto or trust, and Ask alone or for a value it does not know', (t) => {
   const error = t.mock.method(console, 'error', () => undefined);
   const approvalOf = (value?: string) => moduleProps(fakeElement(value === undefined ? {} : { approval: value }))

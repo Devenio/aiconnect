@@ -109,3 +109,27 @@ test('in a WebView that opens no window, a failed billing read leaves the shop o
   await assert.rejects(opening, /offline/);
   assert.deepEqual(calls, ['shop.stop', 'billingPage pro'], 'the shop is neither closed nor sent anywhere');
 });
+
+// A Flutter WebView's user agent: webview_flutter turns several windows on for every WebView it creates.
+const FLUTTER_WEBVIEW = 'Mozilla/5.0 (Linux; Android 12; DE2118 Build/SKQ1.210216.001; wv) AppleWebKit/537.36 '
+  + '(KHTML, like Gecko) Version/4.0 Chrome/159.0.8154.107 Mobile Safari/537.36';
+
+test('an Android web view that opens windows sends the page itself to the billing page and opens no tab', async () => {
+  const navigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', { value: { userAgent: FLUTTER_WEBVIEW }, configurable: true });
+  try {
+    const { calls, shop, tab } = page('tab');
+    shop.open = () => {
+      calls.push('shop.open');
+      return tab;
+    };
+    const { access, reply } = billing(calls);
+    const opening = openBillingPage(access, 'pro');
+    reply.resolve(BILLING);
+    await opening;
+    assert.deepEqual(calls, ['billingPage pro', `shop.assign ${BILLING}`], 'no tab is opened for the checkout');
+    assert.equal(tab.location.href, 'about:blank');
+  } finally {
+    Object.defineProperty(globalThis, 'navigator', navigator!);
+  }
+});

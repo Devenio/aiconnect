@@ -1,8 +1,9 @@
 // The site's MCP server for the chat, at app/api/mcp/route.ts: search the site's pages and read one page,
-// from the index scripts/build-index.mjs writes. It holds no state, answers in JSON, caps each request and
-// each result, checks each result against the chat policy before it leaves, and limits each visitor
-// address to 60 requests a minute. The transport counts the bytes of a request as it reads them, whatever
-// length the request declares, which needs @modelcontextprotocol/sdk 1.31 or later.
+// from the index scripts/build-index.mjs writes. It holds no state, answers as an event stream, caps each request and
+// each result, gives a page longer than one result in parts, checks each result against the chat policy
+// before it leaves, and limits each visitor address to 60 requests a minute. The transport counts the bytes
+// of a request as it reads them, whatever length the request declares, which needs
+// @modelcontextprotocol/sdk 1.31 or later.
 
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -14,13 +15,14 @@ import { z } from 'zod';
 import { checkToolResult } from '@tensorpass/aiconnect';
 import { chatPolicy } from '@/lib/ai/chatPolicy.mjs';
 import { createRateLimit, tooManyRequests, visitorAddress } from '@/lib/ai/rateLimit.mjs';
-import { pageText, searchIndex } from '@/lib/ai/siteIndex.mjs';
+import { pagePart, searchIndex } from '@/lib/ai/siteIndex.mjs';
 import type { SiteIndex } from '@/lib/ai/siteIndex.mjs';
 
 export const dynamic = 'force-dynamic';
 
 const MAX_BODY_BYTES = 16_384;
-const PASSAGE_CHARS = 700;
+// The length of one part of a page's text, in characters. A longer page comes in parts the model asks for
+// in turn. A passage needs no cap here: the index holds none longer than its own PASSAGE_CHARS.
 const PAGE_CHARS = 6000;
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false };
 const rateLimit = createRateLimit({ limit: 60, windowMs: 60_000 });
@@ -48,20 +50,29 @@ function createServer(): McpServer {
     },
     annotations: READ_ONLY,
   }, async ({ query, limit }) => {
-    const hits = searchIndex(siteIndex, query, limit)
-      .map((hit) => ({ ...hit, text: hit.text.slice(0, PASSAGE_CHARS) }));
-    return checked(JSON.stringify(hits));
+    // Each passage leaves whole: the words that ranked it may sit at its end.
+    return checked(JSON.stringify(searchIndex(siteIndex, query, limit)));
   });
   server.registerTool('read_page', {
     title: 'Read a page of the site',
-    description: 'The full text of one page of this site, by the path search_site returned, such as /returns.',
-    inputSchema: { path: z.string().min(1).max(200).describe('The page path, starting with /') },
+    description: 'The full text of one page of this site, by the path search_site returned, such as /returns. '
+      + `A text longer than ${PAGE_CHARS} characters comes in parts: the result then gives the length of the whole `
+      + 'text and, until the last part, next_start, the start to give to read on.',
+    inputSchema: {
+      path: z.string().min(1).max(200).describe('The page path, starting with /'),
+      start: z.number().int().min(0).default(0)
+        .describe('Where to start reading, in characters: the next_start of the previous part. Defaults to 0.'),
+    },
     annotations: READ_ONLY,
-  }, async ({ path }) => {
-    const page = pageText(siteIndex, path);
-    return page
-      ? checked(JSON.stringify({ ...page, text: page.text.slice(0, PAGE_CHARS) }))
-      : text(`No page at ${path}. Use a path from search_site.`, true);
+  }, async ({ path, start }) => {
+    const part = pagePart(siteIndex, path, start, PAGE_CHARS);
+    if (!part) {
+      return text(`No page at ${path}. Use a path from search_site.`, true);
+    }
+    if (part.text === '' && start > 0) {
+      return text(`This text has ${part.length} characters. Give a start below it.`, true);
+    }
+    return checked(JSON.stringify(part));
   });
   return server;
 }

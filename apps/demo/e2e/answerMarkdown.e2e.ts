@@ -30,7 +30,7 @@ async function stubWallet(page: Page, answer?: string) {
         onEvent?.({ kind: 'start', providerName: 'Test AI', model: 'test-model' });
         if (fixedAnswer !== undefined) {
           onEvent?.({ kind: 'text', delta: fixedAnswer });
-          return { text: fixedAnswer, model: 'test-model', toolCalls: [] };
+          return { message: { role: 'assistant', content: fixedAnswer }, finishReason: 'stop', model: 'test-model' };
         }
         let text = '';
         await new Promise<void>((resolve) => {
@@ -40,7 +40,7 @@ async function stubWallet(page: Page, answer?: string) {
           };
           win.__finishStream = () => resolve();
         });
-        return { text, model: 'test-model', toolCalls: [] };
+        return { message: { role: 'assistant', content: text }, finishReason: 'stop', model: 'test-model' };
       },
     };
     Object.assign(window, { aiwallet: wallet });
@@ -51,6 +51,14 @@ async function ask(page: Page, question: string) {
   await page.getByRole('textbox', { name: 'Ask a question' }).fill(question);
   await page.getByRole('button', { name: 'Send' }).click();
 }
+
+// Each test asks one question, and its answer has to end as a visitor's does: the chat stops answering and shows
+// no failure. A wallet whose answer the SDK cannot read leaves the text it streamed on the page under "Something
+// went wrong", so the drawing would be checked on a failed answer.
+test.afterEach(async ({ page }) => {
+  await expect(page.locator('.aic-stop')).toHaveCount(0);
+  await expect(page.locator('.aic-error')).toHaveCount(0);
+});
 
 test('headings, recipe steps, cell breaks, nested emphasis, escapes and autolinks draw as GitHub draws them', async ({
   page,
@@ -97,6 +105,29 @@ test('headings, recipe steps, cell breaks, nested emphasis, escapes and autolink
   const links = text.locator('p').filter({ hasText: 'Read it at' });
   await expect(links).toHaveText('Read it at localhost:4615/books/piranesi, or at the shelf.');
   await expect(links.locator('a').first()).toHaveAttribute('href', 'http://localhost:4615/books/piranesi');
+});
+
+test('Arabic questions, headings and paragraphs align right, while Latin text stays left', async ({ page }) => {
+  await stubWallet(page, [
+    '# العنوان الأول', '**عنوان بخط عريض**', 'هذه فقرة بالعربية.', '- نقطة', '1. خطوة', 'English.', 'En français.',
+  ].join('\n\n'));
+  await page.goto('/?module=inline');
+  // Reproduce the fixed alignment Firefox gives every <li> even in browsers that inherit "start".
+  await page.addStyleTag({ content: 'li { text-align: left; }' });
+  await ask(page, 'ما هي الخطوات اللازمة لإعداد هذه الوصفة في المنزل؟\nشكرا');
+
+  const blocks = page.locator('.aic-question, .aic-answer p, .aic-answer li');
+  await expect(blocks.last()).toHaveText('En français.');
+  // Measure the last line's words, not the direction inherited from the module: unicode-bidi can draw them the
+  // other way. The question's box fits its longest line, so only its short last line shows a side.
+  const sides = await blocks.evaluateAll((elements) => elements.map((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element.classList.contains('aic-question') ? element.lastChild! : element);
+    const words = [...range.getClientRects()].at(-1)!;
+    const box = element.getBoundingClientRect();
+    return box.right - words.right < words.left - box.left ? 'right' : 'left';
+  }));
+  expect(sides).toEqual(['right', 'right', 'right', 'right', 'right', 'right', 'left', 'left']);
 });
 
 test('while bold words stream, an italic word shows only once its closing asterisk arrives', async ({ page }) => {

@@ -1,8 +1,8 @@
 # The AI model disclosure of CONTRIBUTING.md, section "Name the AI models you used", on a contributor's issue
 # (.github/scripts/modelDisclosure.mjs). Each issue form asks for the models in its AI models field, which GitHub writes
 # into the body under "### AI models". When an issue that someone outside the maintainers opens, edits or reopens has
-# no such field, leaves it empty, names a model without its version or writes a line without the model, a colon and
-# what it did, the job posts one comment that says what is missing and fails. Each later run updates that comment,
+# no such field, leaves it empty, names a model without its version or writes a line that does not say what its model
+# did, after a colon, in parentheses or in a sentence, the job posts one comment that says what is missing and fails. Each later run updates that comment,
 # and the run that finds the field filled deletes it. An issue opened through the API without a form has no field and
 # gets the same comment. An issue created before the rule merged, on 24 December 2026 at 18:00:02 UTC, is skipped.
 # The job reads the issue from the event and checks out .github/scripts alone at github.sha, the default branch's

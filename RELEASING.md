@@ -27,11 +27,13 @@ npm trust github @tensorpass/aiconnect-elements --repo tensorpass/aiconnect --fi
 
 Tag the checked commit as `v<version>` and push that tag. `publish.yml` verifies the tag, versions, metadata, packed files and tests before publishing design, core, React and elements in order, with provenance. Inspect the workflow and npm registry to confirm all four packages arrived.
 
-Once the packages are published, the job `github-release` of `publish.yml` creates the tag's GitHub Release. `scripts/release-notes.mjs` reads the version's section from https://tensorpass.app/docs/changelog.md, and the job runs:
+Once the packages are published, the job `github-release` of `publish.yml` creates the tag's GitHub Release. `scripts/release-notes.mjs` reads the version's section from https://tensorpass.app/docs/changelog.md, and the job attaches `aiconnect.zip`, the WordPress plugin the first job packaged from the same build. From a clone, the same release takes:
 
 ```bash
+npm ci && npm run build && integrations/wordpress/scripts/package.sh
 node scripts/release-notes.mjs <version> > release-notes.md
-gh release create v<version> --verify-tag --title v<version> --notes-file release-notes.md
+gh release create v<version> --verify-tag --title v<version> --notes-file release-notes.md \
+  integrations/wordpress/dist/aiconnect.zip
 ```
 
 Once npm holds the version, measure the three scripts of `@tensorpass/aiconnect-elements` as jsDelivr serves them, and write the sizes in the README's section "Web Components quickstart for sites without React" and on https://tensorpass.app/docs/modules/web-components in the same change:
@@ -45,7 +47,7 @@ done
 
 The Vue example has a lockfile of its own, which can name a version only once npm holds it. In the same change, run `npm install --package-lock-only --ignore-scripts` in `examples/vue`.
 
-When the changelog has no section for the version, that job fails and npm keeps the packages. Publish the entry, then rerun the failed job from the workflow run's page, or run the two commands above from a clone with `gh` signed in.
+When the changelog has no section for the version, that job fails and npm keeps the packages. Publish the entry, then rerun the failed job from the workflow run's page, or run the commands above from a clone with `gh` signed in.
 
 The same tag runs `mcp-registry.yml`, which publishes `io.github.tensorpass/aiconnect-docs` and `io.github.tensorpass/tensorpass-account` to the MCP Registry under the tag's version. `scripts/publish-mcp-records.sh` skips a record the registry already lists at that version, so pushing the tag again to rerun the npm publish also ends green.
 

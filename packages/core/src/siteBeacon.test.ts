@@ -73,6 +73,16 @@ test('a page announces a server of its own host over https, with no query and no
   assert.equal(announcedMcpAddress('/api/mcp', undefined), null);
 });
 
+test('a browser without URL.canParse, such as Safari 16, announces the server too', (t) => {
+  const { canParse } = URL;
+  t.after(() => Object.assign(URL, { canParse }));
+  Object.assign(URL, { canParse: undefined });
+  const page = 'https://www.older.test/menu';
+  assert.equal(announcedMcpAddress('/api/mcp', page), 'https://www.older.test/api/mcp');
+  assert.equal(announcedMcpAddress('https://', page), null);
+  assert.equal(announcedMcpAddress('/api/mcp', 'about:srcdoc'), null);
+});
+
 // A browser whose beacon quota is full until `queues` turns true, writing what it queued or refused. The servers of
 // the earlier tests stay connected in this process, so `ofPage` keeps the lines of one page's own server.
 function quota(host: string) {

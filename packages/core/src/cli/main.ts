@@ -47,6 +47,11 @@ async function siteKey(args: string[]): Promise<void> {
 }
 
 async function main(args: string[]): Promise<void> {
+  // Read before any command, since `site-key` would take `-h` for a domain and start a sign in.
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(USAGE);
+    return;
+  }
   const command = args[0];
   if (command === 'site-key') {
     await siteKey(args);

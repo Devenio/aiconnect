@@ -398,3 +398,23 @@ test('the calls of the last answer read back waiting when the chat can resume th
   assert.deepEqual(results(readConversation(key, storage, true)), [['r0', INTERRUPTED_RESULT]]);
   assert.deepEqual(results(readConversation(key, storage)), [['r0', INTERRUPTED_RESULT], ['r1', INTERRUPTED_RESULT]]);
 });
+
+test('keepOpen preserves a resumable call when the panel opens', () => {
+  const storage = mapStorage();
+  const key = conversationKey({ variant: 'panel', system: 'Reports' });
+  const call = { id: 'r1', name: 'report', arguments: {} };
+  writeConversation(key, {
+    turns: [{ question: 'This year?', answer: '', tools: [], stopped: true }],
+    exchanges: [[
+      { role: 'user', content: 'This year?' },
+      { role: 'assistant', content: '', toolCalls: [call] },
+    ]],
+    open: false, account: null,
+  }, storage);
+  const before = readConversation(key, storage, true)!;
+  assert.equal(before.exchanges[0].length, 2);
+  keepOpen(key, true, storage);
+  const after = readConversation(key, storage, true)!;
+  assert.equal(after.open, true);
+  assert.deepEqual(after.exchanges, before.exchanges);
+});

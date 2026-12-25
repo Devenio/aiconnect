@@ -44,14 +44,18 @@ function settled(client: AiConnect): Promise<ConnectionState> {
   });
 }
 
-test('without the wallet, a web account signed in on an earlier visit connects the site', async () => {
+const catalog = async () => Response.json({ data: { architecture: { input_modalities: ['text'] } } });
+
+test('without the wallet, a web account signed in on an earlier visit connects the site', async (t) => {
+  t.mock.method(globalThis, 'fetch', catalog);
   const stored = new Map([[WEB_ACCOUNT_KEY, JSON.stringify({ account: 'openrouter', key: 'sk-or-1' })]]);
   pageWithoutWallet(stored);
   const client = new AiConnect({ openRouterModel: 'vendor/model' });
-  const state = await settled(client);
+  const state = await client.settledState();
   assert.equal(state.status, 'connected');
   assert.equal(state.status === 'connected' && state.account, 'openrouter');
   assert.equal(state.status === 'connected' && state.model, 'vendor/model');
+  assert.deepEqual(state.status === 'connected' && state.reads, { image: false, pdf: false });
   assert.deepEqual(client.webAccounts, ['openrouter']);
   await client.disconnect();
   assert.equal(client.state.status, 'noWallet');
@@ -247,8 +251,6 @@ test('settledState waits when a sign in begins while readsSettled is still in fl
 
 // The account menu offers Connect as soon as the page sees a wallet. A web account can be answering already,
 // so the state visible to the visitor need not be 'noWallet' when the wallet announces itself.
-const catalog = async () => Response.json({ data: { architecture: { input_modalities: ['text'] } } });
-
 async function signedInWithoutWallet() {
   const stored = new Map([[WEB_ACCOUNT_KEY, JSON.stringify({ account: 'openrouter', key: 'fixture' })]]);
   pageWithoutWallet(stored);

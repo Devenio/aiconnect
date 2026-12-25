@@ -80,21 +80,50 @@ function toolFields(results: readonly string[] = []): ToolFields {
   return read;
 }
 
-// typedEmails returns the email addresses the visitor typed. It reads them with the scan that reads the answer's, so
-// both compare alike.
+// OUTSIDE_ASCII_NAME matches a character that an ASCII name of an address does not hold: neither RFC 5322's atext nor
+// the dot. The name after the last one is read by splitting, whose time follows the length of the text. An expression
+// anchored at the end took 345 ms on 16,000 letters before an accented one.
+const OUTSIDE_ASCII_NAME = /[^a-z\d!#$%&'*+/=?^_\x60{|}~.-]/u;
+
+// UNSPACED_END matches a text that ends with a letter of a script that may put no space before an address, or with
+// full-width punctuation, such as the colon of `邮箱：`.
+const UNSPACED_END = new RegExp('[\\p{sc=Han}\\p{sc=Hira}\\p{sc=Kana}\\p{sc=Hang}\\p{sc=Thai}\\p{sc=Lao}\\p{sc=Khmr}'
+  + '\\p{sc=Mymr}\\p{sc=Hebr}\\u3001-\\u303f\\uff01-\\uff0f\\uff1a-\\uff20\\uff3b-\\uff3d\\uff5b-\\uff65]$', 'u');
+
+// addressForms returns the addresses the scan's reading may stand for: the whole address and, right after such a
+// letter, the address from its ASCII name on. Chinese, Japanese and Thai write no space before an address, and Hebrew
+// may not, so the scan reads `我的邮箱是jane@shop.example` whole, with the words before the address in its name. The
+// scan keeps reading every letter, since an address whose name is in another script, such as
+// `数据@attacker.example`, is an address too. A Latin, Greek or Cyrillic letter belongs to the name, as in
+// `andré.martin@shop.example`, whose end `martin@shop.example` is another mailbox. So does the dot after any letter.
+function addressForms(address: string): string[] {
+  const at = address.lastIndexOf('@');
+  const name = address.slice(0, at).split(OUTSIDE_ASCII_NAME).at(-1) ?? '';
+  const before = address.slice(0, at - name.length);
+  if (!name || name.startsWith('.') || !UNSPACED_END.test(before)) {
+    return [address];
+  }
+  return [address, `${name}${address.slice(at)}`];
+}
+
+// typedEmails returns the email addresses the visitor typed, in each of their forms. It reads them with the scan that
+// reads the answer's, so both compare alike.
 function typedEmails(visitorText = ''): Set<string> {
-  return new Set(emails(visitorText).map((found) => found.value));
+  return new Set(emails(visitorText).flatMap((found) => addressForms(found.value)));
 }
 
 // emailAllowed tells whether an answer may give `email`. It may when the visitor typed it as a whole address, when
 // the policy lists it or when a tool returned it as a whole field. A piece of an address the visitor typed is another
 // address. Read as a part of the visitor's text, `jane.doe@company.com.au` let through `doe@company.com`,
-// `e@company.com` and `jane.doe@company.co`, and someone else may own each of those mailboxes.
+// `e@company.com` and `jane.doe@company.co`, and someone else may own each of those mailboxes. Words of another
+// script written right before an address are no piece of it (`addressForms`), on the visitor's side and on the
+// answer's.
 export function emailAllowed(email: string, context: AnswerContext): boolean {
-  const address = email.toLowerCase();
-  const published = (context.policy?.allowedEmails ?? []).map((item) => item.toLowerCase());
-  return published.includes(address) || typedEmails(context.visitorText).has(address)
-    || toolFields(context.toolResults).emails.has(address);
+  const published = new Set((context.policy?.allowedEmails ?? []).map((item) => item.toLowerCase()));
+  const typed = typedEmails(context.visitorText);
+  const returned = toolFields(context.toolResults).emails;
+  return addressForms(email.toLowerCase())
+    .some((address) => published.has(address) || typed.has(address) || returned.has(address));
 }
 
 // hostAllowed tells whether `hostname` is the page's own host or a host the policy allows, with its subdomains. It

@@ -11,7 +11,9 @@ import { fromBase64url, toBase64url } from './frameCipher.ts';
 import { LOCAL_PORTS } from './localPorts.ts';
 import { LocalConnection, localConnection } from './localConnection.ts';
 import { SESSION_LIFETIME_MS } from './localSession.ts';
-import { BINDING_KEY, handedOver, INTENT, PAGE, playedPermission, settledYet, setup } from './playedApp.testing.ts';
+import {
+  anotherTab, BINDING_KEY, handedOver, INTENT, memoryStorage, PAGE, playedAddress, playedPermission, settledYet, setup,
+} from './playedApp.testing.ts';
 import { FIRST_EVENT_WAIT_MS } from './requestLiveness.ts';
 
 test('a second Use TensorPass before the app connects reuses the session, and a later tap starts another', async () => {
@@ -47,6 +49,77 @@ test('Use TensorPass makes the tab\'s session and the intent address of the app,
   assert.doesNotMatch(address, /fallback/i);
   const stored = JSON.parse(storage.getItem('tensorpass.localConnection')!);
   assert.deepEqual([stored.id, stored.key, stored.jwk.crv], [session, key, 'P-256']);
+});
+
+test('another tap while the app has not answered rewrites the handed over return path and draft', async () => {
+  let now = 1_000;
+  const { connection, siteStorage, storage } = setup({ now: () => now });
+  const first = await connection.handOver(PAGE, 'First question');
+  now = 2_000;
+  const second = await connection.handOver('https://shop.example/orders?q=tea#latest', '  Second question  ');
+  const [, pageUrl, session] = INTENT.exec(second)!;
+  assert.equal(session, INTENT.exec(first)?.[2]);
+  assert.equal(decodeURIComponent(pageUrl), 'https://shop.example/orders?q=tea#latest');
+  const handed = JSON.parse(siteStorage.getItem('tensorpass.localConnection.handed')!) as
+    Record<string, Record<string, unknown>>;
+  assert.deepEqual(
+    [handed[session].returnPath, handed[session].draft, handed[session].alive],
+    ['/orders?q=tea#latest', 'Second question', 2_000],
+  );
+  const stored = JSON.parse(storage.getItem('tensorpass.localConnection')!) as Record<string, unknown>;
+  assert.equal(stored.returnPath, undefined);
+  assert.equal(stored.draft, undefined);
+});
+
+test('the hand over address leaves the return path and draft out of the intent', async () => {
+  const { connection } = setup();
+  const address = await connection.handOver(PAGE, 'Where is my order?');
+  assert.match(address, INTENT);
+  assert.equal(address.includes(encodeURIComponent('Where is my order?')), false);
+  assert.equal(address.includes('returnPath'), false);
+  assert.equal(address.includes('draft'), false);
+});
+
+test('a browser without the site\'s storage hands over and lands without a kept session', async () => {
+  const { app, env } = setup({ bound: false });
+  const connection = new LocalConnection({ ...env, siteStorage: null });
+  const address = await connection.handOver(PAGE, 'Where is my order?');
+  assert.match(address, INTENT);
+  app.handedOver(address);
+  const landed = anotherTab({ ...env, siteStorage: null }, app.landing!);
+  assert.deepEqual(landed.tab.address.navigated, []);
+  assert.equal(landed.tab.address.href, 'https://shop.example/');
+  assert.equal(await landed.connection.connect(), null);
+  assert.equal(landed.connection.takeDraft(), null);
+  assert.equal(app.sockets.length, 0);
+});
+
+test('a landing whose return navigation throws stays on the home page and connects there', async () => {
+  const { app, env, connection } = setup({ bound: false });
+  app.handedOver(await connection.handOver(PAGE, 'Where is my order?'));
+  const landing = app.landing!;
+  const address = playedAddress(landing);
+  const attempted: string[] = [];
+  address.navigate = (destination) => {
+    attempted.push(destination);
+    throw new Error('navigation blocked');
+  };
+  const landed = new LocalConnection({ ...env, storage: memoryStorage(), address });
+  const page = Object.assign(new EventTarget(), {
+    document: Object.assign(new EventTarget(), { visibilityState: 'visible' }),
+  });
+  assert.doesNotThrow(() => landed.watch(page as unknown as Window));
+  assert.deepEqual(attempted, [PAGE]);
+  assert.deepEqual(address.navigated, []);
+  assert.equal(address.href, 'https://shop.example/');
+  assert.equal(address.later.length, 1);
+  address.href = landing;
+  address.runLater();
+  assert.equal(address.href, 'https://shop.example/');
+  assert.equal((await landed.connect())?.host, 'local');
+  assert.equal(app.bindings.size, 1);
+  assert.equal(landed.takeDraft(), 'Where is my order?');
+  assert.equal(landed.takeDraft(), null);
 });
 
 test('a tab without a session opens no socket', async () => {
@@ -326,4 +399,22 @@ test('a page whose browser blocks storage holds no connection', (t) => {
   Object.defineProperty(globalThis, 'window', { value: page, configurable: true, writable: true });
   t.after(() => delete (globalThis as Record<string, unknown>).window);
   assert.equal(localConnection(), null);
+});
+
+test('the local connection stays with its window and a new window gets its own', (t) => {
+  const makePage = () => Object.assign(new EventTarget(), {
+    sessionStorage: memoryStorage(),
+    localStorage: memoryStorage(),
+    crypto: globalThis.crypto,
+    navigator: {},
+  });
+  Object.defineProperty(globalThis, 'window', { value: makePage(), configurable: true, writable: true });
+  t.after(() => delete (globalThis as Record<string, unknown>).window);
+  const first = localConnection();
+  assert.notEqual(first, null);
+  assert.equal(localConnection(), first);
+  Object.defineProperty(globalThis, 'window', { value: makePage(), configurable: true, writable: true });
+  const second = localConnection();
+  assert.notEqual(second, null);
+  assert.notEqual(second, first);
 });

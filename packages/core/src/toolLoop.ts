@@ -29,6 +29,7 @@ import { eitherSignal } from './eitherSignal.ts';
 import { GuardStop } from './guards/chatGuard.ts';
 import type { ChatGuard } from './guards/chatGuard.ts';
 import type { AnswerStop } from './guards/policy.ts';
+import { withLastStepInstructions } from './lastStep.ts';
 import { answerCallArguments, isArgumentObject } from './toolArguments.ts';
 import { toolError } from './toolError.ts';
 import {
@@ -103,6 +104,8 @@ export interface ConversationRun {
   approvalMemory?: ApprovalMemory;
   signal?: AbortSignal;
   watch?: StreamWatch;
+  // The calls the visitor declined or let expire in this run, with the refusal each one read.
+  turnedDown: Map<string, string>;
 }
 
 // The text is joined as the page joins it, with `answerPiece` and the same tool calls. Read end to end, a
@@ -148,7 +151,7 @@ function startRun(options: ConversationOptions): ConversationRun {
   const history = approval ? withApprovalInstructions(options.messages) : options.messages;
   const approvalMemory = approval ? memoryOf(approval) : undefined;
   if (!guard) {
-    return { options, history, added: [], approvalMemory, signal: options.signal };
+    return { options, history, added: [], turnedDown: new Map(), approvalMemory, signal: options.signal };
   }
   guard.remember(options.messages);
   const question = options.messages.findLast((message) => message.role === 'user');
@@ -159,7 +162,7 @@ function startRun(options: ConversationOptions): ConversationRun {
   const cut = new AbortController();
   const signal = eitherSignal(options.signal, cut.signal);
   const watch = watchStream(guard, options.onText, () => cut.abort());
-  return { options, history, added: [], approvalMemory, signal, watch };
+  return { options, history, added: [], turnedDown: new Map(), approvalMemory, signal, watch };
 }
 
 // The model receives each tool's name, description and input schema. A tool's title and annotations are for the
@@ -173,10 +176,11 @@ function modelTools(tools: ToolDefinition[] | undefined, approval: boolean): Too
   });
 }
 
-async function askModel(run: ConversationRun, tools?: ToolDefinition[]): Promise<ChatResponse> {
+async function askModel(run: ConversationRun, tools?: ToolDefinition[], outOfSteps = false): Promise<ChatResponse> {
   const { options, signal, watch } = run;
   const messages = toolResultsForModel([...run.history, ...run.added], options.toolImages === true);
-  const sent = options.guard ? options.guard.forModel(messages) : messages;
+  const guarded = options.guard ? options.guard.forModel(messages) : messages;
+  const sent = outOfSteps ? withLastStepInstructions(guarded) : guarded;
   let response: ChatResponse;
   try {
     response = await options.session.chat({
@@ -237,6 +241,11 @@ function refuseCutToolCalls({ message, finishReason }: ChatResponse): void {
   }
 }
 
+// Whether this run has given the model a tool result.
+function hasToolResults(run: ConversationRun): boolean {
+  return run.added.some((added) => added.role === 'tool');
+}
+
 // An answer that ends without any text leaves the visitor a blank turn: the token limit cut it before its text,
 // as it cuts a reasoning model that spent its tokens thinking, or the provider's filter stopped it. A model that
 // ends normally once its tools ran may add nothing, since the site shows the tools' results. An answer the
@@ -245,8 +254,7 @@ function refuseEmptyAnswer(run: ConversationRun, { message, finishReason }: Chat
   if (message.content.trim() || run.options.signal?.aborted) {
     return;
   }
-  const toolsRan = run.added.some((added) => added.role === 'tool');
-  if (finishReason !== 'stop' || !toolsRan) {
+  if (finishReason !== 'stop' || !hasToolResults(run)) {
     throw interrupted(`The answer ended without any text, with the finish reason ${finishReason}`);
   }
 }
@@ -286,6 +294,11 @@ function refusalOf(call: ToolCall, offered: ToolDefinition[], count: AnswerCount
   return count.ran < count.limit ? null : refuse(TOO_MANY_CALLS);
 }
 
+// A call by its tool and arguments, whatever the order of their keys.
+const actionOf = (call: ToolCall): string => JSON.stringify([call.name, call.arguments], (_key, value: unknown) => (
+  isArgumentObject(value) ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))) : value
+));
+
 // What the approval gate settles for a call: the message the model reads in place of its run, or the run, with the
 // approval token of a call the visitor's factor confirmed. The gate reads the conversation as the site gave it, the
 // calls of this answer included.
@@ -299,6 +312,12 @@ async function approvalOf(
   if (!options.approval || !approvalMemory) {
     return {};
   }
+  // The visitor cannot write during a run, so a call they turned down and the model repeats gets no second card.
+  const action = actionOf(call);
+  const earlier = run.turnedDown.get(action);
+  if (earlier !== undefined) {
+    return { refusal: refusalMessage(call, earlier) };
+  }
   const outcome = await gateToolCall({
     approval: options.approval, memory: approvalMemory, classifier: options.approval.classifier ?? options.session,
     offered: tools.definitions, messages: [...options.messages, ...run.added, ...results], signal: run.signal,
@@ -310,6 +329,9 @@ async function approvalOf(
   // rule denied stays out of the page, as a call to a tool not offered does.
   if (outcome.refusal !== DENIED) {
     run.watch?.toolCalled();
+  }
+  if (outcome.turnedDown) {
+    run.turnedDown.set(action, outcome.refusal);
   }
   return { refusal: refusalMessage(call, outcome.refusal) };
 }
@@ -447,9 +469,11 @@ export async function runConversation(options: ConversationOptions): Promise<Cha
   for (let step = 0; step < maxSteps; step += 1) {
     // A run stopped once a tool returned, as from `onToolResult`, reads no catalog and asks the model nothing more.
     run.signal?.throwIfAborted();
-    // The last step offers no tools, so the model has to conclude.
+    // The last step offers no tools, so the model has to conclude. Once the run has tool results, the model is told
+    // that it has no call left (lastStep.ts).
     const offered = tools && step < maxSteps - 1 ? await untilStopped(catalogOf(tools), run.signal) : undefined;
-    const response = await askModel(run, offered);
+    const outOfSteps = Boolean(tools) && step === maxSteps - 1 && hasToolResults(run);
+    const response = await askModel(run, offered, outOfSteps);
     refuseCutToolCalls(response);
     const message = withReadArguments(response.message);
     if (!tools || !offered || !message.toolCalls?.length) {

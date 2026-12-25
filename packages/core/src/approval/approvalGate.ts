@@ -189,8 +189,9 @@ async function classify(context: GateContext, call: ToolCall, tool: ToolDefiniti
 }
 
 // What the gate settles for a call: the content the model reads in place of its run, or the run, with the approval
-// token of a call the visitor's factor confirmed.
-export type GateOutcome = { refusal: string } | { approvalToken?: string };
+// token of a call the visitor's factor confirmed. `turnedDown` marks a card the visitor declined or let expire, and
+// not a factor that failed, since the visitor meant to approve that call.
+export type GateOutcome = { refusal: string; turnedDown?: true } | { approvalToken?: string };
 
 const RUN: GateOutcome = {};
 const outcomeOf = (refusal: string | null): GateOutcome => (refusal === null ? RUN : { refusal });
@@ -237,11 +238,11 @@ async function verifyVisitor(context: GateContext, call: ToolCall, tool: ToolDef
   const answer = await cardAnswer(context, request, timeoutMs);
   if (answer === EXPIRED) {
     approval.onUpdate?.(call, { status: 'expired' }, tool);
-    return { refusal: expired(timeoutMs) };
+    return { refusal: expired(timeoutMs), turnedDown: true };
   }
   if (answer === 'decline') {
     approval.onUpdate?.(call, { status: 'declined' }, tool);
-    return { refusal: DECLINED };
+    return { refusal: DECLINED, turnedDown: true };
   }
   const code = typeof answer === 'object' ? answer.code : undefined;
   const checked = await checkFactor(context, verifyAction, { call, tool, code }, deadline);
@@ -321,7 +322,8 @@ export async function gateToolCall(context: GateContext, call: ToolCall, changes
     case 'ask': {
       const reason = decision.reason === 'rule' || decision.reason === 'readOnlyClaim' ? decision.reason : 'mode';
       const fellBack = reason === 'mode' && memory.fellBack;
-      return outcomeOf(await askVisitor(context, { call, tool, reason, fellBack, signal: context.signal }));
+      const refusal = await askVisitor(context, { call, tool, reason, fellBack, signal: context.signal });
+      return refusal === null ? RUN : { refusal, turnedDown: true };
     }
     case 'verify':
       return verifyVisitor(context, call, tool);

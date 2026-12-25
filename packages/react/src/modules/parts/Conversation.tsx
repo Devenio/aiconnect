@@ -136,6 +136,32 @@ function useFollowAnswer(logRef: RefObject<HTMLDivElement | null>, chat: ModuleC
   };
 }
 
+// Marks the log with `data-scrolls` while it overflows, which no CSS selector can tell, for the inline chat's rule in
+// forms.css. The log's parts are observed beside it, since they grow without resizing the log.
+function useScrollsMark(logRef: RefObject<HTMLDivElement | null>) {
+  useEffect(() => {
+    const log = logRef.current;
+    if (!log) {
+      return undefined;
+    }
+    const sizes = new ResizeObserver(() => {
+      log.toggleAttribute('data-scrolls', log.scrollHeight > log.clientHeight);
+    });
+    // Observing a box measures the log once more, so a part that comes or goes counts at once.
+    const observeParts = () => {
+      sizes.disconnect();
+      [log, ...log.children].forEach((box) => sizes.observe(box));
+    };
+    const parts = new MutationObserver(observeParts);
+    parts.observe(log, { childList: true });
+    observeParts();
+    return () => {
+      parts.disconnect();
+      sizes.disconnect();
+    };
+  }, [logRef]);
+}
+
 // For each turn, every file the visitor added up to it, oldest first.
 export function attachmentsSoFar(turns: ChatTurn[]): PreparedAttachment[][] {
   const added: PreparedAttachment[] = [];
@@ -157,6 +183,7 @@ export function Conversation({ chat, intro, suggestions, ...view }: Conversation
   const invites = chat.turns.length > 0 && !chat.pendingQuestion && freeEnded(state);
   const logRef = useRef<HTMLDivElement>(null);
   const onScroll = useFollowAnswer(logRef, chat);
+  useScrollsMark(logRef);
   const attachments = useMemo(() => attachmentsSoFar(chat.turns), [chat.turns]);
   const empty = chat.turns.length === 0 && !chat.pendingQuestion;
   return (

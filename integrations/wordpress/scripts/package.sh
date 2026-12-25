@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# Copies the scripts built by packages/elements into the plugin, the Web Components script and the script of the
-# sign in return page, then zips the plugin into dist/aiconnect.zip, ready to upload in WordPress under Plugins,
+# Copies the scripts built by packages/elements into the plugin: the Web Components script, the PDF reader and the
+# dictation script it loads from its own folder, and the script of the sign in return page. Then zips the plugin into dist/aiconnect.zip, ready to upload in WordPress under Plugins,
 # Add New. Build the SDK first with npm run build at the repository root.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")/.." && pwd)"
 built="$here/../../packages/elements/dist"
-scripts=("$built/aiconnect-elements.js" "$built/aiconnect-elements.js.map" "$built/aiconnect-callback.js")
+scripts=(
+  "$built/aiconnect-elements.js" "$built/aiconnect-elements.js.map" "$built/aiconnect-pdf.js"
+  "$built/aiconnect-pcm-worklet.js" "$built/aiconnect-callback.js"
+)
 
 for script in "${scripts[@]}"; do
   if [[ ! -f "$script" ]]; then

@@ -104,7 +104,7 @@
   color: var(--aic-ink);
   font-weight: 700;
   text-decoration: underline;
-  text-decoration-color: var(--aic-border);
+  text-decoration-color: var(--aic-field-edge);
   text-decoration-thickness: 2px;
   text-underline-offset: 3px;
 }

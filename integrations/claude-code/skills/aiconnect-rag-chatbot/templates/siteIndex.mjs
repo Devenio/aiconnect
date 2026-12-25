@@ -1,11 +1,11 @@
-// The site's search index: pages cut into passages under their headings, and a BM25 ranking over them.
-// Pure functions with no dependency. The index is plain JSON, built once from the site's pages and read
-// by the MCP server, so a search costs the site no model and no service.
+// The site's search index: pages cut into passages under their headings, a BM25 ranking over them, and a
+// page read back in parts. Pure functions with no dependency. The index is plain JSON, built once from the
+// site's pages and read by the MCP server, so a search costs the site no model and no service.
 
 /**
  * @typedef {{ url: string, title: string, text: string }} Page
  * @typedef {{ url: string, title: string, heading: string, text: string }} Passage
- * @typedef {Passage & { length: number, terms: Record<string, number> }} IndexedPassage
+ * @typedef {Passage & { headings?: string[], length: number, terms: Record<string, number> }} IndexedPassage
  * @typedef {{ builtAt: string, pages: number, averageLength: number,
  *   documentFrequency: Record<string, number>, passages: IndexedPassage[] }} SiteIndex
  */
@@ -23,8 +23,8 @@ const STOP_WORDS = new Set([
 ]);
 const HEBREW_PREFIXES = /^[והבלמשכ](?=[֐-׿]{3,})/u;
 
-// Words as the index stores them: lower case, accents removed, a final plural "s" dropped, and in Hebrew
-// the word with and without its one letter prefix (ה, ו, ב, ל, מ, ש, כ).
+// Words as the index stores them: lower case, accents removed, an English plural reduced to its singular,
+// and in Hebrew the word with and without its one letter prefix (ה, ו, ב, ל, מ, ש, כ).
 // The Turkish "ı" is a letter without an accent to remove, and its capital "I" becomes "i", so it is stored as "i".
 /** @param {string} text @returns {string[]} */
 export function tokenize(text) {
@@ -37,20 +37,76 @@ export function tokenize(text) {
     if (HEBREW_PREFIXES.test(word)) {
       return [word, word.replace(HEBREW_PREFIXES, '')];
     }
-    return [word.length > 4 && word.endsWith('s') && !word.endsWith('ss') ? word.slice(0, -1) : word];
+    return singularForms(word);
   });
 }
 
-// One page in passages: each passage keeps the heading it sits under, and long sections are cut at
-// paragraph ends near PASSAGE_CHARS.
-/** @param {Page} page @returns {Passage[]} */
+// A plural beside its singular: dropping a final "s" joins "prices" and "price", but leaves "policies" as
+// "policie" and "classes" as "classe", which miss "policy" and "class". An "-ies" plural comes from "-y"
+// (policies) or from "-ie" (movies), and an "-es" plural from a word ending in s, x, z, ch, sh or o
+// (classes, boxes, watches, heroes) or in "e" (caches, cases, sizes, shoes). Both readings are kept, so
+// either spelling finds the other. A word ending in "ss" (class, access) is no plural and stays as it is.
+/** @param {string} word @returns {string[]} */
+function singularForms(word) {
+  if (word.length <= 4 || !word.endsWith('s') || word.endsWith('ss')) {
+    return [word];
+  }
+  const withoutS = word.slice(0, -1);
+  if (word.endsWith('ies')) {
+    return [withoutS, `${word.slice(0, -3)}y`];
+  }
+  if (/(?:s|x|z|ch|sh|o)es$/.test(word)) {
+    return [withoutS, word.slice(0, -2)];
+  }
+  return [withoutS];
+}
+
+// A sentence end: its mark, a closing quote or bracket, then a space. Chinese and Japanese marks need no space.
+const SENTENCE_END = /[.!?…]["'”’)\]]*\s+|[。！？]/gu;
+
+// Where to cut a text longer than PASSAGE_CHARS: after the last sentence that ends within the limit, else at
+// the last space, else at the limit, without splitting a character written as a surrogate pair.
+function cutPoint(text) {
+  const head = text.slice(0, PASSAGE_CHARS);
+  const sentenceEnd = [...head.matchAll(SENTENCE_END)].at(-1);
+  if (sentenceEnd) {
+    return sentenceEnd.index + sentenceEnd[0].length;
+  }
+  const space = head.search(/\s\S*$/u);
+  if (space > 0) {
+    return space;
+  }
+  return /[\uD800-\uDBFF]$/.test(head) ? PASSAGE_CHARS - 1 : PASSAGE_CHARS;
+}
+
+// A paragraph in pieces of PASSAGE_CHARS at most. A search returns a passage whole, so a paragraph longer
+// than one passage is cut here, where the cut can fall at a sentence end.
+function piecesOf(block) {
+  const pieces = [];
+  let rest = block.trim();
+  while (rest.length > PASSAGE_CHARS) {
+    const cut = cutPoint(rest);
+    pieces.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  return [...pieces, rest];
+}
+
+// One page in passages of PASSAGE_CHARS at most: each passage keeps the heading it sits under, long
+// sections are cut at paragraph ends, and a paragraph longer than a passage at sentence ends.
+// `headings` lists the headings written since the passage before it, so a heading directly under another one, such as
+// "Price" under "Starter plan", keeps both. A passage that goes on with its section has none.
+/** @param {Page} page @returns {(Passage & { headings?: string[] })[]} */
 export function passagesOf(page) {
   const passages = [];
   let heading = page.title;
+  let headings = [];
   let buffer = '';
   const flush = () => {
     if (buffer.trim()) {
-      passages.push({ url: page.url, title: page.title, heading, text: buffer.trim() });
+      const opening = headings.length ? { headings } : {};
+      passages.push({ url: page.url, title: page.title, heading, ...opening, text: buffer.trim() });
+      headings = [];
     }
     buffer = '';
   };
@@ -59,12 +115,15 @@ export function passagesOf(page) {
     if (headingMatch) {
       flush();
       heading = headingMatch[1].trim();
+      headings.push(heading);
       continue;
     }
-    if (buffer.length + block.length > PASSAGE_CHARS) {
-      flush();
+    for (const piece of piecesOf(block)) {
+      if (buffer.length + piece.length > PASSAGE_CHARS) {
+        flush();
+      }
+      buffer += `${piece}\n\n`;
     }
-    buffer += `${block.trim()}\n\n`;
   }
   flush();
   return passages;
@@ -124,12 +183,46 @@ export function searchIndex(index, query, limit = 5) {
     .map(({ passage }) => ({ title: passage.title, heading: passage.heading, url: passage.url, text: passage.text }));
 }
 
-// A whole page of the index, by its address path, for a follow up question about one page.
+// A whole page of the index, by its address path, for a follow up question about one page. The headings that open
+// each passage are written back above it: without them, the plans of a pricing page come back as paragraphs with
+// nothing that says which plan each price belongs to.
 /** @param {SiteIndex} index @param {string} url @returns {Page | null} */
 export function pageText(index, url) {
   const passages = index.passages.filter((passage) => passage.url === url);
   if (!passages.length) {
     return null;
   }
-  return { title: passages[0].title, url, text: passages.map((passage) => passage.text).join('\n\n') };
+  const parts = passages.flatMap((passage) => [...(passage.headings ?? []), passage.text]);
+  return { title: passages[0].title, url, text: parts.join('\n\n') };
+}
+
+// One part of a page, from start, of size characters at most. A page that does not fit in one part gives
+// its whole length and, until the last part, next_start and a note that says in words where the next part
+// starts. They come before the text, so the model reads that the text goes on before it reads the text: a
+// model given a text that stops with no sign answers that the page does not hold what comes after the cut.
+/**
+ * @param {SiteIndex} index @param {string} url @param {number} start @param {number} size
+ * @returns {{ title: string, url: string, length?: number, next_start?: number, note?: string, text: string }
+ *   | null}
+ */
+export function pagePart(index, url, start, size) {
+  const page = pageText(index, url);
+  if (!page) {
+    return null;
+  }
+  const { length } = page.text;
+  const reach = Math.min(length, start + size);
+  // A part does not end between the two halves of a character written as a surrogate pair.
+  const end = reach < length && /[\uD800-\uDBFF]/.test(page.text[reach - 1]) ? reach - 1 : reach;
+  const part = { title: page.title, url };
+  if (start > 0 || length > size) {
+    part.length = length;
+  }
+  if (end < length) {
+    part.next_start = end;
+    // The note names no tool: the site's policy may keep tool names out of the results, and would refuse it.
+    part.note = `This part holds characters ${start} to ${end} of ${length}. The text goes on: call this tool `
+      + `again with path ${url} and start ${end} to read the next part before you answer from this text.`;
+  }
+  return { ...part, text: page.text.slice(start, end) };
 }

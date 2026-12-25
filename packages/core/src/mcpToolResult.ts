@@ -2,7 +2,7 @@
 // result of text blocks alone reads as their text, as the tool wrote it. When the model reads images in tool results,
 // a result with images reads as parts, one per block: a text block as its text, an image block as the image, and
 // any other block, and the structured content when no text block already holds it, as its JSON. Any other result
-// reads as one JSON document holding each block, plus the structured content when no text block already holds it.
+// reads as one JSON document holding each block, plus the structured content when the blocks do not already hold it.
 // The answer guard reads the addresses of a result in JSON as the tool's own (see `toolFields` in answerLinks.ts),
 // so the address of a resource or of a resource link is a link the answer may give. The model receives no sound and
 // no binary resource: the document says what each one is, and its base64 stays out of the text, so neither the
@@ -62,6 +62,16 @@ function unmirrored({ content = [], structuredContent }: ResultContent): unknown
     : structuredContent;
 }
 
+// Whether the structured content only repeats the text blocks. The official Python SDK and FastMCP send a typed text,
+// number or list as text and again as `{"result": value}`, and the SDK gives each item of a list a block of its own.
+function repeatsBlocks(structured: unknown, content: ContentBlock[]): boolean {
+  const { result, ...others } = { ...(structured as { result?: unknown }) };
+  const value = typeof result === 'string' ? textValue(result) : result;
+  const inBlocks = (values: unknown[]) => values.length === content.length
+    && content.every((block, index) => blockValue(block) === values[index] || mirrors(block, values[index]));
+  return Object.keys(others).length === 0 && (inBlocks([value]) || (Array.isArray(result) && inBlocks(result)));
+}
+
 export function toolResultText(result: ResultContent): string {
   const { content = [] } = result;
   const structured = unmirrored(result);
@@ -71,7 +81,12 @@ export function toolResultText(result: ResultContent): string {
   if (content.length === 0) {
     return JSON.stringify(structured);
   }
-  return JSON.stringify({ content: content.map(blockValue), structuredContent: structured });
+  if (!repeatsBlocks(structured, content)) {
+    return JSON.stringify({ content: content.map(blockValue), structuredContent: structured });
+  }
+  // The blocks alone, always as JSON, so the answer guard still finds each address as a field.
+  const text = toolResultText({ content });
+  return typeof textValue(text) === 'object' ? text : JSON.stringify({ content: content.map(blockValue) });
 }
 
 // The media type of an image a model can receive: one type and subtype, such as `image/png`. The protocol takes any

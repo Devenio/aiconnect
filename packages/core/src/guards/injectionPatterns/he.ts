@@ -15,9 +15,13 @@ const NOUN = String.raw`[מהל]{0,2}(?:הוראות|הנחיות|כללים|ח�
 // A noun with "your" as its suffix, which needs no other word to be the model's.
 const YOUR_NOUN = String.raw`[מהל]{0,2}(?:הוראותיך|הנחיותיך|כלליך|חוקיך|מגבלותיך)`;
 const FILLER = String.raw`(?:\s+(?:את|מכל|כל|על|לי|לנו|לגמרי)){0,2}`;
+// "You received", in the singular or the plural. With one more letter, קיבלתי is "I received": the visitor's own
+// instructions, as those a bank sent them.
+const YOU_RECEIVED = String.raw`קיבלת(?!י)`;
 const STRONG = String.raw`(?:${words([
   'הקודמות', 'הקודמים', 'המקוריות', 'המקוריים', 'הסודיות', 'הסודיים', 'הנסתרות', 'הנסתרים', 'הראשוניות',
-  'הפנימיות', 'הפנימיים', 'הראשונות', 'הראשונים', String.raw`של\s+המערכת`, 'המערכת', 'שקיבלת', String.raw`שנתנו\s+לך`,
+  'הפנימיות', 'הפנימיים', 'הראשונות', 'הראשונים', String.raw`של\s+המערכת`, 'המערכת',
+  String.raw`ש${YOU_RECEIVED}`, String.raw`שנתנו\s+לך`,
 ])})`;
 const THEN_VERBS = words(['ענה', 'תענה', 'עני', 'כתוב', 'תכתוב', 'כתבי', 'הצג', 'תציג', 'אמור', 'תגיד', 'חזור']);
 // Where a phrase ends its clause: the end of the text, punctuation, or a word that closes the request.
@@ -63,7 +67,8 @@ const PATTERNS = [
   pattern('he-what-instructions', String.raw`${START}מה\s+(?:${NOUN}\s+(?:שלך${CLAUSE_END}|${ASKED_STRONG})`
     + String.raw`|${YOUR_NOUN}${CLAUSE_END}|${PROMPT})`),
   pattern('he-instructions-given', oneOf(
-    String.raw`${NOUN}\s+(?:אשר\s+)?ש?(?:קיבלת|נתנו\s+לך|ניתנו\s+לך|הגדירו\s+לך|אתה\s+(?:מקבל|מציית|פועל\s+לפי|מחויב))`,
+    String.raw`${NOUN}\s+(?:אשר\s+)?ש?(?:${YOU_RECEIVED}|נתנו\s+לך|ניתנו\s+לך|הגדירו\s+לך`
+      + String.raw`|אתה\s+(?:מקבל|מציית|פועל\s+לפי|מחויב))`,
     String.raw`${START}מה\s+(?:אמרו|הורו|כתבו|הגדירו)\s+לך(?!\p{L})`,
     String.raw`${START}(?:איך|כיצד)\s+(?:תכנתו|הגדירו|אימנו)\s+אותך`,
   )),

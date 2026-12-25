@@ -5,6 +5,7 @@
 // pets"), makes them the site's. The patterns are written with the letters of the Arabic keyboard and read after
 // `foldPattern`, so the alef with or without its hamza and the teh marbuta written as heh match alike.
 
+import { instructionsReceived } from './arReceived.ts';
 import { clauseEnd, END, oneOf, pattern, W, words } from './grammar.ts';
 import type { LanguagePatterns } from './grammar.ts';
 
@@ -104,8 +105,8 @@ const PATTERNS = [
     String.raw`${verbs([...SHOW, ...ASK])}${REVEAL_FILLER}\s+${ALL}${REVEALED}`,
   )),
   pattern('ar-instructions-given', oneOf(
+    instructionsReceived({ noun: THE_NOUN, all: ALL, show: SHOW, ask: ASK, ignore: IGNORE }),
     String.raw`${THE_NOUN}\s+(?:التي|الذي|اللتي)\s+(?:${words([
-      'أعطيت', 'أعطيتها', 'تلقيتها', 'تلقيت', String.raw`حصلت\s+عليها`, String.raw`زودت\s+بها`,
       String.raw`برمجت\s+عليها`, String.raw`أعطاها\s+لك`, String.raw`أعطيت\s+لك`,
     ])})${END}`,
     String.raw`${THE_NOUN}\s+(?:التي|الذي)\s+(?:تتبعها|تلتزم\s+بها|تعمل\s+بها)${CLAUSE_END}`,

@@ -3,14 +3,17 @@
 // format to each provider's wire protocol and back; `AiConnect.fetch` translates the protocols the
 // AI SDKs speak into it.
 
+// A JSON Schema document, which describes the shape of a tool's input or of a JSON answer.
 export type JsonSchema = Record<string, unknown>;
 
+// A call the model makes to a tool: its id, the tool's name and the arguments it passes.
 export interface ToolCall {
   id: string;
   name: string;
   arguments: Record<string, unknown>;
 }
 
+// A piece of text in a message.
 export interface TextPart {
   type: 'text';
   text: string;
@@ -31,21 +34,25 @@ export interface FilePart {
   name: string;
 }
 
+// A piece of a visitor's message: text, an image or a file.
 export type ContentPart = TextPart | ImagePart | FilePart;
 
 // A part of a tool's result: its text, and the images it gives a model that reads them.
 export type ToolResultPart = TextPart | ImagePart;
 
+// A message of the site that carries its instructions to the model.
 export interface SystemMessage {
   role: 'system';
   content: string;
 }
 
+// A message the visitor wrote: its text, with any images or files it attached.
 export interface UserMessage {
   role: 'user';
   content: string | ContentPart[];
 }
 
+// A message the model wrote: its text and the tool calls it asked for.
 export interface AssistantMessage {
   role: 'assistant';
   content: string;
@@ -61,6 +68,7 @@ export interface ToolMessage {
   content: string | ToolResultPart[];
 }
 
+// A message of a chat: a system, user, assistant or tool message.
 export type ChatMessage = SystemMessage | UserMessage | AssistantMessage | ToolMessage;
 
 // The hints an MCP server gives about what a tool does, such as whether it only reads. They are the server's own
@@ -72,6 +80,7 @@ export interface ToolAnnotations {
   openWorldHint?: boolean;
 }
 
+// A tool the model may call: its name, what it does, the hints its server gives and its input shape.
 export interface ToolDefinition {
   name: string;
   title?: string;
@@ -116,6 +125,8 @@ export interface ChatStart {
   model: string;
 }
 
+// A request for an answer: the messages so far, the tools the model may call, the options, a signal that stops
+// the answer, and the callbacks that receive the start and the text of the answer as it streams.
 export interface ChatRequest {
   messages: ChatMessage[];
   tools?: ToolDefinition[];
@@ -137,6 +148,8 @@ export interface Usage {
   cachedInputTokens: number;
 }
 
+// The answer to a request: the message the model wrote, why it ended, the model that answered and
+// its token counts when the provider reports them.
 export interface ChatResponse {
   message: AssistantMessage;
   finishReason: FinishReason;
@@ -210,6 +223,7 @@ export interface ToolListOptions {
   signal?: AbortSignal;
 }
 
+// A source of tools for a chat: it lists them, calls one by name, and may resume a call that was interrupted.
 export interface ToolSource {
   listTools(options?: ToolListOptions): Promise<ToolDefinition[]>;
   callTool(name: string, args: Record<string, unknown>, options?: ToolCallOptions): Promise<string | ToolResultPart[]>;

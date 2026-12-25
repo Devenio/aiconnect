@@ -21,6 +21,9 @@
   gap: 10px;
   margin: 0;
   padding: 0;
+  /* Firefox gives a list item its parent's alignment as a fixed side, which the question and the answer
+     would inherit. Start lets each of them follow its own text. */
+  text-align: start;
 }
 
 .aic-question {

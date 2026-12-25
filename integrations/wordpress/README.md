@@ -12,7 +12,7 @@ A WordPress plugin that adds the AI Connect chat to a site, as the **AI Connect 
 | `aiconnect/includes/class-aiconnect-woocommerce.php` | The price and stock of a WooCommerce product, added to its entry in both tools when WooCommerce is active, each only when the product's page shows it to a visitor who is not signed in: `price` in the shop's currency and format, with or without taxes as the shop displays them, or the range of a variable or grouped product's prices; `regular_price` and `sale_price` when the page shows the sale; `currency`, the shop's currency code; `stock_status`, one of `in stock`, `out of stock` and `on backorder`; and `stock_quantity` when the page shows the quantity, as the shop's stock display setting says. A page that shows no price, or a text such as "Log in to see prices", gives no price, sale or currency. The tools' requests carry no REST nonce, so WordPress runs them with no user signed in. |
 | `aiconnect/includes/class-aiconnect-settings.php` | Settings, AI Connect: the site's TensorPass site key, written on every chat. Every site needs it: it gives a visitor without AI Wallet 3 free answers in 24 hours and the TensorPass sign in, and lists the site in Explore. Without it, those visitors are offered OpenRouter alone. The Developer ID, the Solana or Bitcoin address of the developer who set the chat up, is written on every chat as `dev-id` and earns that developer a share of the plan payments of the subscribers the site brings. |
 | `aiconnect/blocks/chat` | The block's `block.json` and its editor script, a plain script with no build step. |
-| `scripts/package.sh` | Copies `aiconnect-elements.js` and `aiconnect-callback.js` from `packages/elements/dist` into `aiconnect/assets` and zips the plugin into `dist/aiconnect.zip`. |
+| `scripts/package.sh` | Copies `aiconnect-elements.js`, the `aiconnect-pdf.js` and `aiconnect-pcm-worklet.js` it loads from its own folder, and `aiconnect-callback.js` from `packages/elements/dist` into `aiconnect/assets` and zips the plugin into `dist/aiconnect.zip`. |
 | `scripts/e2e.sh`, `compose.yaml`, `e2e` | The end to end tests on WordPress and MariaDB in Docker, with the built AI Wallet and with WooCommerce. `e2e/members-only.php` is a must use plugin that stands in for a membership plugin, and `e2e/hidden-prices.php` one that stands in for a plugin that hides prices. |
 
 `aiconnect/assets` and `dist` hold build output and are ignored by Git.
@@ -40,6 +40,8 @@ Look for HTTP 200 with `search_posts` and `get_post` under `result.tools` in the
 - If you get **HTTP 404**, check that AI Connect is active under **Plugins** and that the route matches the `mcp` URL.
 
 ## Build
+
+Each [GitHub Release](https://github.com/tensorpass/aiconnect/releases) after 0.1.27 carries the built `aiconnect.zip`, which `.github/workflows/publish.yml` packages, so a site owner needs no build.
 
 The build needs Node.js 26 or later and npm, as in the set up section of `CONTRIBUTING.md`. From a fresh checkout, install the workspace first:
 

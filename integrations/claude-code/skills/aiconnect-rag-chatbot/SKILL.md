@@ -3,7 +3,7 @@ name: aiconnect-rag-chatbot
 description: Build a chatbot that answers a website's visitors from the site's own pages, running on each visitor's own AI through AI Connect so the site pays no inference. Indexes the site's pages, serves the search as MCP tools on the site, and plugs AI Connect's chat with salted envelopes. Use when adding a site assistant, a docs or FAQ chatbot, an "ask this site" box or retrieval augmented generation (RAG) to a Next.js or React site with AI Connect, or when the user mentions a RAG chatbot, answering from the site's content, or site search for AI.
 metadata:
   author: TensorPass
-  version: "0.2.1"
+  version: "0.2.2"
 ---
 
 # Build a RAG chatbot on the visitor's own AI
@@ -47,8 +47,8 @@ From `aiconnect-hardening`, copy `templates/rateLimit.mjs` and `templates/chatPo
    node scripts/build-index.mjs --origin http://localhost:3000 --out data/site-index.json --exclude /account,/admin
    ```
 
-   Add it to `package.json` as `"index:site"`, commit `data/site-index.json`, and run it again when the content changes (or in the deploy, once the new version answers). Pages marked `noindex` and the excluded paths stay out. When the content lives in Markdown, MDX or a CMS, build the pages list from that source instead (`[{ url, title, text }]`, with `#` headings in `text`) and pass it to `buildIndex`.
-4. **Serve the tools.** `mcp-route.ts` answers POST only, as an event stream, with no session. It needs `@modelcontextprotocol/sdk` 1.31 or later, whose transport counts the bytes of a request as it reads them and refuses one over 16 KB. Set the header `visitorAddress` reads to the one your proxy overwrites. Each search returns at most 8 passages of 700 characters; `read_page` returns at most 6,000 characters of a page in the index and refuses any other path.
+   Add it to `package.json` as `"index:site"`, commit `data/site-index.json`, and run it again when the content changes (or in the deploy, once the new version answers), and each time you copy a newer version of these files, since an index keeps the passages and the words of the version that built it. Pages marked `noindex` and the excluded paths stay out. When the content lives in Markdown, MDX or a CMS, build the pages list from that source instead (`[{ url, title, text }]`, with `#` headings in `text`) and pass it to `buildIndex`.
+4. **Serve the tools.** `mcp-route.ts` answers POST only, as an event stream, with no session. It needs `@modelcontextprotocol/sdk` 1.31 or later, whose transport counts the bytes of a request as it reads them and refuses one over 16 KB. Set the header `visitorAddress` reads to the one your proxy overwrites. Each search returns at most 8 passages, each whole and of 1,200 characters at most; `read_page` gives a page of the index 6,000 characters at a time, says when the text goes on and where the next part starts, and refuses any other path.
 5. **Add the chat.** Render `<SiteChat />` once in the root layout, inside `AiConnectProvider`. The popup draws a salt for each conversation, wraps the instructions and every tool result in envelopes closed by that salt, checks each question and each answer as it streams, and opens the connect window for a visitor who has not connected AI Wallet yet.
 6. **Pen test it** with `aiconnect-hardening` (section 5): `--unit`, `--mcp` and `--model` all pass before the chat goes public.
 

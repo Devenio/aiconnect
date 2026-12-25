@@ -57,6 +57,16 @@ function useConnectedChat(session: ProviderSession) {
   };
 }
 
+test('a question over the length cap tells the visitor it is too long, and asks the model nothing', async () => {
+  const { session, requests } = bookSession('Try Piranesi.');
+  const { chat, turns } = useConnectedChat(session);
+  await chat.send(`Here is the error I get: ${'at render (app.js:12:4) '.repeat(90)}`);
+  assert.equal(requests.length, 0);
+  assert.deepEqual(turns().map(({ blocked, answer: text }) => ({ blocked, text })), [
+    { blocked: 'question', text: builtInModuleMessages.en.guardTooLong },
+  ]);
+});
+
 const image: PreparedAttachment = {
   name: 'cover.png', size: 4, kind: 'image', part: { type: 'image', url: 'data:image/png;base64,iVBO' }, bytes: 4,
 };

@@ -57,8 +57,12 @@ export interface HeldCall {
 export interface ModernServerOptions {
   // The task's time to live, null for as long as the server likes.
   ttlMs?: number | null;
+  // The interval at which the server wants to be asked for a task, in ms.
+  pollIntervalMs?: number;
   // A server that refuses every subscription.
   refusesListen?: boolean;
+  // A server that acknowledges a subscription without its tasks and pushes no state, as FastMCP does.
+  pushesNothing?: boolean;
   // A server that answers calls on their event stream, as for a tool it runs at once, with no task.
   holdsCalls?: boolean;
   // The output schema the catalog gives the tool `report`, a JSON Schema.
@@ -78,6 +82,7 @@ interface ModernTask {
   createdAt: string;
   lastUpdatedAt: string;
   ttlMs: number | null;
+  pollIntervalMs: number;
   result?: Record<string, unknown>;
   error?: Record<string, unknown>;
 }
@@ -195,7 +200,7 @@ class ExtensionTasks {
       return;
     }
     const asked = (request.params?.notifications as { taskIds?: string[] } | undefined)?.taskIds ?? [];
-    const taskIds = asked.filter((taskId) => this.tasks.has(taskId));
+    const taskIds = this.options.pushesNothing ? [] : asked.filter((taskId) => this.tasks.has(taskId));
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const subscription: Subscription = { id: request.id!, taskIds, response };
     this.subscriptions.add(subscription);
@@ -212,7 +217,7 @@ class ExtensionTasks {
     }
     const now = new Date().toISOString();
     const task: ModernTask = { taskId: `task-${this.counts.runs}`, status: 'working', createdAt: now,
-      lastUpdatedAt: now, ttlMs: this.options.ttlMs };
+      lastUpdatedAt: now, ttlMs: this.options.ttlMs, pollIntervalMs: this.options.pollIntervalMs };
     this.tasks.set(task.taskId, task);
     this.created.resolve(task.taskId);
     answerJson(response, request.id, { resultType: 'task', ...task });
@@ -259,9 +264,12 @@ function libraryHandler(counts: ExtensionTasks['counts'], outputSchema: Record<s
 
 // A server of the 2026-07-28 revision whose tool `report` runs as a task for a client that names the extension.
 export function modernTaskServer(
-  { ttlMs = null, refusesListen = false, holdsCalls = false, outputSchema }: ModernServerOptions = {},
+  {
+    ttlMs = null, pollIntervalMs = 5_000, refusesListen = false, pushesNothing = false, holdsCalls = false,
+    outputSchema,
+  }: ModernServerOptions = {},
 ): TaskServer & { held: Promise<HeldCall> } {
-  const book = new ExtensionTasks({ ttlMs, refusesListen, holdsCalls });
+  const book = new ExtensionTasks({ ttlMs, pollIntervalMs, refusesListen, pushesNothing, holdsCalls });
   const library = libraryHandler(book.counts, outputSchema);
   const http = createServer(async (request, response) => {
     const body = await bodyOf(request);

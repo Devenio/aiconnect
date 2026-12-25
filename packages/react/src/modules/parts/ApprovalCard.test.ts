@@ -3,7 +3,8 @@
 // argument the call sends, null and an empty text included, a card the answer's Stop left open, a blocked call with
 // its reason and "Allow anyway" once the answer ended, a declined call and an expired one, a call approved on its
 // line, the card of a tool whose title is empty or holds only spaces, the factor's step with a passkey or a code, a
-// call that waits for a second person and its outcome, and the words of the card in the five languages.
+// call that waits for a second person and its outcome, the words of the card in the five languages, and when the
+// thinking line shows.
 
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -78,6 +79,18 @@ test('a card shows an argument that is null, an empty text or a text of spaces, 
   const html = drawn({ call, approval: { status: 'pending', offersKind: true }, decide });
   const fields = [...html.matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g)].map((match) => `${match[1]} ${match[2]}`);
   assert.deepEqual(fields, ['order 7', 'amount null', 'note &quot;&quot;', 'reason &quot;  &quot;']);
+});
+
+test('the thinking line shows unless a card that waits or the line of a running tool takes its place', () => {
+  const thinks = (activity: Partial<ToolActivity>) => drawn(activity).includes('aic-thinking');
+  const ticket = { id: 'c1', approver: 'Dana', expiresAt: 0 };
+  assert.ok(thinks({ visible: false }), 'a tool the site hides runs without a line');
+  assert.ok(thinks({ visible: false, approval: { status: 'approved' } }));
+  assert.ok(thinks({ approval: { status: 'cosigning', ticket } }), 'the answer goes on while a second person decides');
+  assert.ok(thinks({ approval: { status: 'pending' } }), 'a card Stop left unanswered waits for nothing');
+  assert.ok(!thinks({ visible: false, approval: { status: 'pending' }, decide }));
+  assert.ok(!thinks({ approval: { status: 'pending', checking: true } }), 'the second factor is being checked');
+  assert.ok(!thinks({}));
 });
 
 test('a card a site\'s rule asks for offers no "always approve", and a site draws its own details', () => {

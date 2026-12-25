@@ -22,7 +22,9 @@ async function stubWallet(page: Page, answer: string) {
         }
         onEvent?.({ kind: 'start', providerName: 'Test AI', model: 'test-model' });
         onEvent?.({ kind: 'text', delta: fixedAnswer });
-        return { text: fixedAnswer, model: 'test-model', toolCalls: [] };
+        return {
+          message: { role: 'assistant', content: fixedAnswer }, finishReason: 'stop', model: 'test-model',
+        };
       },
     };
     Object.assign(window, { aiwallet: wallet });
@@ -70,6 +72,14 @@ function copiedText(link: Locator) {
     return selection?.toString() ?? '';
   });
 }
+
+// Each test asks one question, and its answer has to end as a visitor's does: the chat stops answering and shows
+// no failure. A wallet whose answer the SDK cannot read leaves the text it streamed on the page under "Something
+// went wrong", so the drawing would be checked on a failed answer.
+test.afterEach(async ({ page }) => {
+  await expect(page.locator('.aic-stop')).toHaveCount(0);
+  await expect(page.locator('.aic-error')).toHaveCount(0);
+});
 
 test('a bare address in a Hebrew answer is drawn host first, its segments in the order they are written', async ({
   page,

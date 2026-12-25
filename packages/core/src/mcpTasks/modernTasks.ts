@@ -6,18 +6,21 @@
 // since a state sent before that acknowledgement reached no stream. A stream that ends while the task works opens
 // again after a delay that doubles, a few times at most, and a stream that stayed open a while counts as a healthy
 // one. A request that does not reach the server, as while the network is down or the server restarts, is tried again
-// within the same attempts. The outcome is unknown, and the model reads the interrupted result, when the client cannot
-// follow the task: the server refuses the subscription or leaves the task out of its acknowledgement, acknowledges
-// nothing within 60 seconds (a fetch that reads each answer whole never sees the acknowledgement), forgets the task,
-// ends its streams too often, or keeps the task past its time to live, measured from when the client received each
-// state. The visitor's Stop sends `tasks/cancel`, as the extension asks in place of `notifications/cancelled`, and so
-// does a task that asks for input. A chat that leaves the page stops waiting and leaves the task to run.
+// within the same attempts. A server that leaves the task out of its acknowledgement pushes no state of it, so the
+// client asks for the task with `tasks/get` at the server's own interval until the task ends (taskPolling.ts). The
+// outcome is unknown, and the model reads the interrupted result, when the client cannot follow the task: the server
+// refuses the subscription, acknowledges nothing within 60 seconds (a fetch that reads each answer whole never sees
+// the acknowledgement), forgets the task, ends its streams too often, or keeps the task past its time to live,
+// measured from when the client received each state. The visitor's Stop sends `tasks/cancel`, as the extension asks in
+// place of `notifications/cancelled`, and so does a task that asks for input. A chat that leaves the page stops
+// waiting and leaves the task to run.
 
 import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/client';
 import type { JSONRPCNotification } from '@modelcontextprotocol/client';
 import { eitherSignal } from '../eitherSignal.ts';
 import { answerLost } from '../neverAnswered.ts';
 import type { TaskChannel } from './taskChannel.ts';
+import { pause, pollTask } from './taskPolling.ts';
 import { TaskLifetime, TaskSubscription } from './taskSubscription.ts';
 import { createdTask, isCallToolResult, stoppedByVisitor, taskEnd } from './taskShapes.ts';
 import type { CallOutcome, TaskState, ToolCallParams } from './taskShapes.ts';
@@ -27,17 +30,6 @@ const RECONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 4_000, 8_000];
 
 // A stream that stayed open this long was healthy: the next drop starts the delays again.
 const HEALTHY_STREAM_MS = 30_000;
-
-// Resolves after `ms`, or rejects as soon as `signal` aborts.
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(resolve, ms);
-    signal.addEventListener('abort', () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    }, { once: true });
-  });
-}
 
 // Follows the task to its end, or null when the client cannot follow it.
 async function followTask(channel: TaskChannel, task: TaskState, signal: AbortSignal): Promise<CallOutcome> {
@@ -52,6 +44,9 @@ async function followTask(channel: TaskChannel, task: TaskState, signal: AbortSi
       const outcome = await Promise.race([subscription.watch(watched), lifetime.expired]);
       if (typeof outcome === 'object') {
         return outcome;
+      }
+      if (outcome === 'unfollowed') {
+        return await Promise.race([pollTask(channel, task, lifetime, watched), lifetime.expired.then(() => null)]);
       }
       if (outcome !== 'dropped' && outcome !== 'unreached') {
         return null;

@@ -1,4 +1,5 @@
-// Serves index.html and the bookshop's MCP server at /api/mcp, the way a real site serves its tools.
+// Serves index.html, the bookshop's MCP server at /api/mcp, and its discovery documents (/mcp/server-card and
+// /.well-known/ai-catalog.json), the way a real site serves its tools.
 // The MCP server answers statelessly over Streamable HTTP, one server and transport per request.
 // The transport reads the body so malformed JSON gets a JSON-RPC parse error. A request from another origin goes
 // through only when ALLOWED_ORIGIN names it, and gets 403 otherwise (cors.mjs).
@@ -10,6 +11,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { BOOK_TOOLS, SEARCH_BOOKS, searchBooks } from './catalog.mjs';
 import { prepareMcp } from './cors.mjs';
+import { serveDiscovery } from './discovery.mjs';
 
 const PORT = 7107;
 // The sites that may call this server from another origin, separated by commas, or *. Empty while the page and the
@@ -53,6 +55,9 @@ async function handlePage(response) {
 
 createServer((request, response) => {
   const { pathname } = new URL(request.url ?? '/', 'http://localhost');
+  if (serveDiscovery(request, response, pathname, PORT)) {
+    return;
+  }
   const handled = pathname === '/api/mcp' ? handleMcp(request, response) : handlePage(response);
   handled.catch((error) => {
     console.error(error);

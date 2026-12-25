@@ -1,7 +1,8 @@
 // Chrome on Android without the wallet, end to end: Use TensorPass hands the tab's session to the TensorPass
 // app through an intent address, the app (played in Node, playedTensorPassApp.ts) listens on the loopback and
 // opens its landing, the site's home page with a one time code, in another page of the browser as its Custom Tab;
-// that page proves the code and gives the app the site's origin binding. Once the tab is visible again the page
+// that page returns to the page the visitor started on, which proves the code and gives the app the site's origin
+// binding. Once the tab is visible again the page
 // connects, checks the app's hello, proves the binding and asks its question over sealed frames; the answer
 // streams into the module, a reload connects again on the same session, and the hand over of another tab of the
 // site names the binding and gets no landing. Another app holding the first port, which greets every page, is
@@ -186,13 +187,14 @@ async function askOverTheConnection(page: Page, release: () => void): Promise<vo
 }
 
 // The app's landing in another page of the browser, as its Custom Tab over the app: the site's home page takes the
-// session with the code, proves it and gives the app the site's binding, then the app closes that socket and the
-// Custom Tab. The requests the test reads after it are the tab's.
+// session with the code and returns to the page the visitor started on, which proves it and gives the app the
+// site's binding, then the app closes that socket and the Custom Tab. The requests the test reads after it are the
+// tab's.
 async function land(page: Page, app: PlayedTensorPassApp): Promise<void> {
   const landed = await page.context().newPage();
   await landed.goto(app.landing ?? '');
   await expect.poll(() => app.bindings.size).toBe(1);
-  await expect(landed).toHaveURL(`${ORIGIN}/`);
+  await expect(landed).toHaveURL(PAGE);
   app.endSocket();
   await landed.close();
   app.received.splice(0);

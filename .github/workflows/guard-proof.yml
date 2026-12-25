@@ -4,7 +4,7 @@
 # fails and the pull request is closed with the rule; once the trace is in the body, the author opens it again.
 # The job models, named Model disclosure: the pull request's "AI models" section names every AI model that helped write
 # it, in full with its version, or says none, as CONTRIBUTING.md says in "Name the AI models you used"
-# (.github/scripts/modelDisclosure.mjs). Each line holds the model, a colon, then the parts it wrote. Without it the
+# (.github/scripts/modelDisclosure.mjs). Each line holds the model, then the parts it wrote. Without it the
 # check fails and the job posts one comment that says what is missing. Each later run updates that comment, and the
 # run that finds the section filled deletes it. The pull request stays open. A pull request created before the rule
 # merged, on 24 December 2026 at 18:00:02 UTC, is skipped.

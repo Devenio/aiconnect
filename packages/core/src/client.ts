@@ -125,15 +125,18 @@ export class AiConnect {
   }
 
   // Keeps the question the visitor sent before connecting, which another iPhone browser's hand over to Safari
-  // carries in the page's fragment (handOverDraft.ts). An empty string clears it.
+  // carries in the page's fragment (handOverDraft.ts) and Android's `handOverToApp` keeps for the page it returns
+  // to (localConnection/localSession.ts). An empty string clears it.
   carryQuestion(question: string): void {
     this.carried = question;
   }
 
   // Hands the question a hand over carried to this page to `listener`, for the question box as a draft the
-  // visitor sends. In Safari on an iPhone or an iPad, the client reads the question once, a moment after the
-  // first listener subscribes, removes it from the address and gives it to the first listener still subscribed.
-  // Any other browser, and every later listener, gets nothing.
+  // visitor sends. In Safari on an iPhone or an iPad the client reads the question once from the page's fragment,
+  // a moment after the first listener subscribes, and removes it; in Chrome and the other Chromium browsers on
+  // Android it reads the draft the hand over kept for the page it returned to (localConnection/localSession.ts).
+  // Either way the first listener still subscribed gets it once, and any other browser, and every later listener,
+  // gets nothing.
   onCarriedQuestion(listener: (question: string) => void): () => void {
     if (this.carriedTaken || typeof window === 'undefined') {
       return () => undefined;
@@ -150,7 +153,7 @@ export class AiConnect {
   async handOverToApp(): Promise<void> {
     const connection = localConnection();
     if (connection && await connection.access.read() !== 'denied') {
-      window.location.assign(await connection.handOver(window.location.href));
+      window.location.assign(await connection.handOver(window.location.href, this.carried));
     }
   }
 
@@ -406,7 +409,13 @@ export class AiConnect {
     }
     this.carriedTaken = true;
     this.draftListeners.clear();
-    const draft = this.walletRoute.kind === 'iphoneSafari' ? takeDraft(window) : null;
+    const { kind } = this.walletRoute;
+    let draft: string | null = null;
+    if (kind === 'iphoneSafari') {
+      draft = takeDraft(window);
+    } else if (kind === 'androidApp') {
+      draft = localConnection()?.takeDraft() ?? null;
+    }
     if (draft) {
       listener(draft);
     }

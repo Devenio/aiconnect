@@ -1,8 +1,8 @@
 # The invitation to fix an issue (CONTRIBUTING.md, "How a pull request gets considered"): every hour, each open issue
 # a contributor opened at least three hours earlier that no pull request has named yet gets one comment inviting a
-# pull request and stating the peer review rule. The marker of issueInvite.mjs keeps it to one comment per issue, and
-# a maintainer's issue gets none. The job checks out the default branch's .github/scripts alone and runs no code of
-# any pull request. A maintainer can also start a run by hand.
+# pull request, saying what makes a real upgrade and stating the peer review rule. The marker of issueInvite.mjs keeps
+# it to one comment per issue, and a maintainer's issue gets none. The job checks out the default branch's
+# .github/scripts alone and runs no code of any pull request. A maintainer can also start a run by hand.
 name: Issue invitation
 
 on:
